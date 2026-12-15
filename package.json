@@ -1,0 +1,15 @@
+{
+  "name": "streamcards-cloudflare",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy --config ./wrangler.toml",
+    "db:create": "wrangler d1 create streamcards-db",
+    "db:migrate": "wrangler d1 execute streamcards-db --remote --file=./schema.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

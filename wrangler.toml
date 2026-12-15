@@ -1,0 +1,16 @@
+name = "dashboard"
+main = "./worker.js"
+compatibility_date = "2026-12-15"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "streamcards-db"
+database_id = "VOTRE_ID_D1_ICI"
+
+[vars]
+APP_NAME = "StreamCards"
+# ADMIN_EMAIL, ADMIN_PASSWORD et JWT_SECRET doivent être des secrets Cloudflare, pas des variables ici.
