@@ -9,7 +9,7 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "streamcards-db"
-database_id = "VOTRE_ID_D1_ICI"
+database_id = "08db205b-b17a-455b-9e10-6794be4013eb"
 
 [vars]
 APP_NAME = "StreamCards"
