@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS products (
  category TEXT NOT NULL DEFAULT 'Autres',
  duration TEXT NOT NULL DEFAULT '1 mois',
  price INTEGER NOT NULL DEFAULT 0,
+ purchase_price INTEGER NOT NULL DEFAULT 0,
  description TEXT DEFAULT '',
  active INTEGER NOT NULL DEFAULT 1,
  created_at TEXT NOT NULL DEFAULT (datetime('now'))
