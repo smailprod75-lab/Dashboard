@@ -302,7 +302,13 @@ async function codes(request, env, user, url) {
       message: `${added} code(s) ajouté(s), ${total - added} doublon(s), ${unmatched.length} ligne(s) non reconnue(s).` }, 201);
   }
   if (id && m === 'DELETE') {
-    const r = await env.DB.prepare("DELETE FROM access_codes WHERE id=? AND status='available'").bind(id[1]).run();
+    const st = await env.DB.prepare('SELECT status FROM access_codes WHERE id=?').bind(id[1]).first();
+    if (!st || st.status !== 'available') return fail('Code introuvable ou déjà vendu.', 409);
+    // Une ancienne commande annulée peut encore pointer vers ce code : on la détache, sans supprimer la commande
+    const [, r] = await env.DB.batch([
+      env.DB.prepare('UPDATE orders SET code_id=NULL WHERE code_id=?').bind(id[1]),
+      env.DB.prepare("DELETE FROM access_codes WHERE id=? AND status='available'").bind(id[1])
+    ]);
     if (!r.meta.changes) return fail('Code introuvable ou déjà vendu.', 409);
     await audit(env, user, 'code.supprimé', id[1]);
     return json({ message: 'Code supprimé.' });
