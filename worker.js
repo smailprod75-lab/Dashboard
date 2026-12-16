@@ -112,18 +112,18 @@ async function handleApi(request, env) {
   }
   if (path === '/api/products' && request.method === 'GET') return json((await env.DB.prepare('SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status=\'available\') stock FROM products p ORDER BY p.id DESC').all()).results);
   if (path === '/api/products' && request.method === 'POST') {
-    const b=await body(request), name=String(b.name||'').trim(), category=String(b.category||'Autres'), duration=String(b.duration||'1 mois'), price=asInt(b.price);
-    if(!name || price===null) return fail('Nom et prix valide requis.');
-    const r=await env.DB.prepare('INSERT INTO products(name,category,duration,price,description,active) VALUES(?,?,?,?,?,?)').bind(name,category,duration,price,String(b.description||''),b.active===false?0:1).run();
+    const b=await body(request), name=String(b.name||'').trim(), category=String(b.category||'Autres'), duration=String(b.duration||'1 mois'), price=asInt(b.price), purchasePrice=asInt(b.purchase_price ?? 0);
+    if(!name || price===null || purchasePrice===null) return fail('Nom, prix de vente et prix d’achat valides requis.');
+    const r=await env.DB.prepare('INSERT INTO products(name,category,duration,price,purchase_price,description,active) VALUES(?,?,?,?,?,?,?)').bind(name,category,duration,price,purchasePrice,String(b.description||''),b.active===false?0:1).run();
     return json({id:r.meta.last_row_id,message:'Produit ajouté.'},201);
   }
   const productMatch=path.match(/^\/api\/products\/(\d+)$/);
   if(productMatch && request.method==='PUT') {
-    const b=await body(request), name=String(b.name||'').trim(), category=String(b.category||'Autres').trim(), duration=String(b.duration||'1 mois').trim(), price=asInt(b.price);
-    if(!name || price===null) return fail('Nom et prix valide requis.');
+    const b=await body(request), name=String(b.name||'').trim(), category=String(b.category||'Autres').trim(), duration=String(b.duration||'1 mois').trim(), price=asInt(b.price), purchasePrice=asInt(b.purchase_price ?? 0);
+    if(!name || price===null || purchasePrice===null) return fail('Nom, prix de vente et prix d’achat valides requis.');
     const existing=await env.DB.prepare('SELECT id FROM products WHERE id=?').bind(productMatch[1]).first();
     if(!existing) return fail('Produit introuvable.',404);
-    await env.DB.prepare('UPDATE products SET name=?,category=?,duration=?,price=?,description=?,active=? WHERE id=?').bind(name,category||'Autres',duration||'1 mois',price,String(b.description||''),b.active===false?0:1,productMatch[1]).run();
+    await env.DB.prepare('UPDATE products SET name=?,category=?,duration=?,price=?,purchase_price=?,description=?,active=? WHERE id=?').bind(name,category||'Autres',duration||'1 mois',price,purchasePrice,String(b.description||''),b.active===false?0:1,productMatch[1]).run();
     return json({message:'Produit modifié.'});
   }
   if(productMatch && request.method==='DELETE') {
