@@ -26,6 +26,8 @@ let financeMonth = '';
 let meta = { categories: [], durations: [], order_statuses: [], payment_methods: [] };
 let codeFilter = { status: '', product_id: '' };
 let orderFilter = { status: '', q: '' };
+let lastOrders = [];
+let lastCustomers = [];
 
 // ---------- Session et API ----------
 function showLogin() { $('#app').classList.add('hidden'); $('#loginScreen').classList.remove('hidden'); }
@@ -123,13 +125,16 @@ function barChart(labels, values) {
 
 // ---------- Tableau de bord ----------
 async function renderDashboard(root) {
-  const d = await api('/dashboard?period=' + dashPeriod);
+  const [d, allProducts] = await Promise.all([api('/dashboard?period=' + dashPeriod), api('/products')]);
+  const low = allProducts.filter(p => p.active && p.stock < 5);
+  const alert = low.length ? `<div style="background:#382b13;color:#f7c45d;border:1px solid #6b4f1d;border-radius:12px;padding:12px 16px;margin-bottom:18px">⚠ Stock bas : ${low.map(p => `${esc(p.name)} ${esc(p.duration)} (${p.stock})`).join(' · ')}</div>` : '';
   const periods = { day: 'Jour', week: 'Semaine', month: 'Mois' };
   const tabs = Object.entries(periods).map(([k, v]) => `<button class="tab ${k === dashPeriod ? 'active' : ''}" data-period="${k}">${v}</button>`).join('');
   const top = (d.top || []).map((p, i) => `<li><span class="rank">${i + 1}</span><div><b>${esc(p.name)}</b><small>${p.count} vente(s)</small></div><strong>${money(p.revenue)}</strong></li>`).join('') || '<div class="empty">Aucune vente pour le moment.</div>';
   const recent = table(['Client', 'Produit', 'Montant', 'Statut'], (d.recent || []).map(o => `<tr><td>${esc(o.customer)}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${badge(o.status)}</td></tr>`));
   const products = (d.products || []).map(p => `<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)}</p><div class="product-price">${money(p.price)}</div><span class="stock-pill">${p.stock} code(s) disponible(s)</span></article>`).join('') || '<div class="empty">Ajoute ton premier produit.</div>';
   root.innerHTML = `
+  ${alert}
   <div class="stats">
     ${statCard('Chiffre d’affaires total', money(d.totalRevenue), 'Commandes payées', '💰')}
     ${statCard('Bénéfice estimé', money(d.totalProfit), 'Après prix d’achat', '📈')}
@@ -291,10 +296,11 @@ function codesModal(products) {
 // ---------- Clients ----------
 async function renderCustomers(root) {
   root.innerHTML = `<div class="panel">
-    <div class="section-toolbar"><input class="search-input" id="q" placeholder="Rechercher par nom, téléphone ou email…"><button class="primary" id="addCustomer">＋ Ajouter un client</button></div>
+    <div class="section-toolbar"><input class="search-input" id="q" placeholder="Rechercher par nom, téléphone ou email…"><div class="filters"><button class="secondary" id="exportCustomers">Exporter CSV</button><button class="primary" id="addCustomer">＋ Ajouter un client</button></div></div>
     <div id="tableContent"></div></div>`;
   const load = async () => {
     const list = await api('/customers?q=' + encodeURIComponent($('#q').value.trim()));
+    lastCustomers = list;
     $('#tableContent').innerHTML = table(['Nom', 'Téléphone', 'Email', 'Achats payés', 'Total dépensé', 'Actions'], list.map(c => `<tr>
       <td><b>${esc(c.name)}</b>${c.notes ? '<br>' + muted(c.notes) : ''}</td>
       <td>${esc(c.phone || '—')}</td><td>${esc(c.email || '—')}</td><td>${c.orders_paid}</td><td><b>${money(c.total_spent)}</b></td>
@@ -312,6 +318,7 @@ async function renderCustomers(root) {
   let timer;
   $('#q').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
   $('#addCustomer').onclick = () => customerModal(null);
+  $('#exportCustomers').onclick = () => exportCsv('clients', ['Nom', 'Téléphone', 'Email', 'Achats payés', 'Total dépensé', 'Notes'], lastCustomers.map(c => [c.name, c.phone, c.email, c.orders_paid, c.total_spent, c.notes]));
   await load();
 }
 function customerModal(c) {
@@ -336,7 +343,7 @@ async function customerHistory(id) {
 // ---------- Commandes ----------
 const setStatus = (id, body) => api(`/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) });
 function orderActions(o) {
-  const b = [`<button class="secondary" data-print="${o.id}">Facture</button>`, `<button class="secondary" data-ticket="${o.id}">Ticket</button>`];
+  const b = [`<button class="secondary" data-detail="${o.id}">Détails</button>`, `<button class="secondary" data-print="${o.id}">Facture</button>`, `<button class="secondary" data-ticket="${o.id}">Ticket</button>`];
   if (o.status === 'pending') b.push(`<button class="primary" data-paid="${o.id}">Valider</button>`, `<button class="danger" data-cancel="${o.id}">Annuler</button>`);
   if (o.status === 'paid') b.push(`<button class="danger" data-refund="${o.id}" data-amount="${o.amount}">Rembourser</button>`);
   return b.join(' ');
@@ -348,12 +355,13 @@ async function renderOrders(root) {
         <select id="fStatus"><option value="">Tous les statuts</option>${opt(meta.order_statuses, orderFilter.status, x => STATUS[x])}</select>
         <input class="search-input" id="q" placeholder="Client, produit ou N°…" value="${esc(orderFilter.q)}">
       </div>
-      <button class="primary" id="addOrder">＋ Nouvelle commande</button>
+      <div class="filters"><button class="secondary" id="exportOrders">Exporter CSV</button><button class="primary" id="addOrder">＋ Nouvelle commande</button></div>
     </div>
     <div id="tableContent"></div></div>`;
   const load = async () => {
     const qs = new URLSearchParams(Object.entries(orderFilter).filter(([, v]) => v));
     const list = await api('/orders' + (qs.toString() ? '?' + qs : ''));
+    lastOrders = list;
     $('#tableContent').innerHTML = table(['N°', 'Client', 'Produit', 'Montant', 'Paiement', 'Statut', 'Date', 'Actions'], list.map(o => `<tr>
       <td>#${o.id}</td>
       <td><b>${esc(o.customer)}</b><br>${muted(o.phone || '')}</td>
@@ -363,6 +371,7 @@ async function renderOrders(root) {
       <td>${badge(o.status)}</td><td>${when(o.created_at)}</td>
       <td class="actions">${orderActions(o)}</td></tr>`), 'Aucune commande.');
     const act = async (fn, msg) => { try { await fn(); toast(msg); navigate('orders'); } catch (e) { toast(e.message); } };
+    $$('#tableContent [data-detail]').forEach(b => b.onclick = () => orderDetail(b.dataset.detail));
     $$('#tableContent [data-print]').forEach(b => b.onclick = () => printDoc(b.dataset.print, 'facture'));
     $$('#tableContent [data-ticket]').forEach(b => b.onclick = () => printDoc(b.dataset.ticket, 'ticket'));
     $$('#tableContent [data-paid]').forEach(b => b.onclick = () => act(() => setStatus(b.dataset.paid, { status: 'paid' }), 'Paiement validé.'));
@@ -373,6 +382,7 @@ async function renderOrders(root) {
   $('#fStatus').onchange = e => { orderFilter.status = e.target.value; load(); };
   $('#q').oninput = e => { orderFilter.q = e.target.value.trim(); clearTimeout(timer); timer = setTimeout(load, 250); };
   $('#addOrder').onclick = orderModal;
+  $('#exportOrders').onclick = () => exportCsv('commandes', ['N°', 'Client', 'Téléphone', 'Produit', 'Montant', 'Remise', 'Paiement', 'Statut', 'Date'], lastOrders.map(o => [o.id, o.customer, o.phone, o.product, o.amount, o.discount, o.payment_method, o.status, o.created_at]));
   await load();
 }
 function refundModal(id, amount) {
@@ -466,6 +476,34 @@ async function printDoc(id, format) {
   view.innerHTML = `<div class="doc-toolbar"><button class="primary" id="docPrint">Imprimer</button><button class="secondary" id="docClose">Fermer</button></div><div class="doc-sheet">${sheet}</div>`;
   $('#docPrint').onclick = () => window.print();
   $('#docClose').onclick = () => view.classList.remove('show');
+}
+
+function exportCsv(name, headers, rows) {
+  const cell = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csv = '\uFEFF' + [headers, ...rows].map(r => r.map(cell).join(';')).join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = `${name}-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click(); URL.revokeObjectURL(url);
+}
+async function orderDetail(id) {
+  const o = await api(`/orders/${id}`);
+  const row = (k, v) => `<tr><td><b>${esc(k)}</b></td><td>${v}</td></tr>`;
+  openModal(`Commande #${o.id}`, `<table>
+    ${row('Statut', badge(o.status))}
+    ${row('Client', esc(o.customer) + (o.phone ? ' · ' + esc(o.phone) : ''))}
+    ${row('Produit', esc(o.product))}
+    ${row('Prix catalogue', money(o.list_price))}
+    ${row('Remise', money(o.discount))}
+    ${row('Montant', money(o.amount))}
+    ${row('Paiement', esc(PAYMENTS[o.payment_method] || o.payment_method))}
+    ${row('Code remis', o.access_code ? `<code>${esc(o.access_code)}</code>` : '—')}
+    ${row('Créée le', when(o.created_at))}
+    ${row('Payée le', when(o.paid_at))}
+    ${row('Annulée le', when(o.cancelled_at))}
+    ${row('Remboursée le', when(o.refunded_at))}
+    ${row('Montant remboursé', o.refund_amount ? money(o.refund_amount) : '—')}
+  </table>`, null);
 }
 
 // ---------- Finances ----------
