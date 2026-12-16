@@ -35,6 +35,24 @@ async function authenticate(request, env) {
 const body = async req => { try { return await req.json(); } catch { return {}; } };
 const asInt = v => Number.isInteger(Number(v)) && Number(v)>=0 ? Number(v) : null;
 
+const WINDOWS = { day: 30, week: 12, month: 12 };
+function bucketKey(d, period) {
+  const day = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
+  if (period === 'month') return day.toISOString().slice(0, 7);
+  if (period === 'week') day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+  return day.toISOString().slice(0, 10);
+}
+function bucketLabels(period) {
+  const t = new Date(), n = WINDOWS[period] || 30, out = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const d = period === 'month'
+      ? new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() - i, 1))
+      : new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate() - (period === 'week' ? i * 7 : i)));
+    out.push(bucketKey(d, period));
+  }
+  return [...new Set(out)];
+}
+
 async function handleApi(request, env) {
   const url = new URL(request.url), path = url.pathname;
   if (path === '/api/health') return json({ ok:true, app:env.APP_NAME || 'StreamCards' });
@@ -56,16 +74,41 @@ async function handleApi(request, env) {
   const user = await authenticate(request,env);
   if (!user) return fail('Session expirée ou non autorisée. Connecte-toi.',401);
   if (path === '/api/dashboard' && request.method === 'GET') {
-    const [sales, customers, pending, stock, recent, products] = await Promise.all([
-      env.DB.prepare("SELECT COUNT(*) count, COALESCE(SUM(amount),0) revenue FROM orders WHERE status='paid' AND date(created_at)=date('now')").first(),
+    const period = ['day', 'week', 'month'].includes(url.searchParams.get('period')) ? url.searchParams.get('period') : 'day';
+    const [paid, customers, pending, stock, recent, products, top] = await Promise.all([
+      env.DB.prepare("SELECT o.amount, o.created_at, COALESCE(p.purchase_price,0) cost FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid'").all(),
       env.DB.prepare('SELECT COUNT(*) count FROM customers').first(),
       env.DB.prepare("SELECT COUNT(*) count FROM orders WHERE status='pending'").first(),
       env.DB.prepare("SELECT COUNT(*) count FROM access_codes WHERE status='available'").first(),
       env.DB.prepare('SELECT o.id,o.amount,o.status,o.created_at,c.name customer,p.name product FROM orders o JOIN customers c ON c.id=o.customer_id JOIN products p ON p.id=o.product_id ORDER BY o.id DESC LIMIT 8').all(),
-      env.DB.prepare('SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status=\'available\') stock FROM products p ORDER BY p.id DESC LIMIT 6').all()
+      env.DB.prepare("SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available') stock FROM products p ORDER BY p.id DESC LIMIT 6").all(),
+      env.DB.prepare("SELECT p.name, COUNT(o.id) count, COALESCE(SUM(o.amount),0) revenue FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' GROUP BY p.id ORDER BY count DESC, revenue DESC LIMIT 5").all()
     ]);
-    const totals = await env.DB.prepare("SELECT COALESCE(SUM(amount),0) revenue FROM orders WHERE status='paid'").first();
-    return json({today:sales,customers:customers.count,pending:pending.count,stock:stock.count,totalRevenue:totals.revenue,recent:recent.results,products:products.results});
+    const labels = bucketLabels(period);
+    const series = Object.fromEntries(labels.map(k => [k, { revenue: 0, count: 0, profit: 0 }]));
+    const todayKey = bucketKey(new Date(), 'day');
+    let totalRevenue = 0, totalProfit = 0;
+    const today = { count: 0, revenue: 0 };
+    for (const o of paid.results) {
+      const amount = Number(o.amount) || 0, profit = amount - (Number(o.cost) || 0);
+      const d = new Date(o.created_at.replace(' ', 'T') + 'Z');
+      totalRevenue += amount;
+      totalProfit += profit;
+      if (bucketKey(d, 'day') === todayKey) { today.count++; today.revenue += amount; }
+      const key = bucketKey(d, period);
+      if (series[key]) { series[key].revenue += amount; series[key].count++; series[key].profit += profit; }
+    }
+    return json({
+      today, customers: customers.count, pending: pending.count, stock: stock.count,
+      totalRevenue, totalProfit, totalSales: paid.results.length,
+      recent: recent.results, products: products.results, top: top.results,
+      chart: {
+        period, labels,
+        revenue: labels.map(k => series[k].revenue),
+        count: labels.map(k => series[k].count),
+        profit: labels.map(k => series[k].profit)
+      }
+    });
   }
   if (path === '/api/products' && request.method === 'GET') return json((await env.DB.prepare('SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status=\'available\') stock FROM products p ORDER BY p.id DESC').all()).results);
   if (path === '/api/products' && request.method === 'POST') {
