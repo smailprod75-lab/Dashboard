@@ -215,15 +215,28 @@ async function renderProducts(root) {
 
 // ---------- Codes et stock ----------
 async function renderCodes(root) {
-  const [s, products] = await Promise.all([api('/codes/summary'), api('/products')]);
+  const [s, products, expired] = await Promise.all([api('/codes/summary'), api('/products'), api('/codes?status=expired')]);
+  const pmap = Object.fromEntries(products.map(p => [p.id, p]));
   const qs = new URLSearchParams(Object.entries(codeFilter).filter(([, v]) => v));
   const codes = await api('/codes' + (qs.toString() ? '?' + qs : ''));
-  const rows = codes.map(c => `<tr>
-    <td>${esc(c.product)}</td><td><code>••••••••••••</code></td><td>${badge(c.status)}</td>
+  const expiredBy = {};
+  expired.forEach(c => { expiredBy[c.product_id] = (expiredBy[c.product_id] || 0) + 1; });
+  const stockRows = products.map(p => `<tr data-pid="${p.id}" style="cursor:pointer">
+    <td><b>${esc(p.name)}</b></td><td>${esc(p.duration)}</td>
+    <td><span class="badge available">${p.stock} disponible(s)</span></td>
+    <td>${p.sold}</td><td>${expiredBy[p.id] || 0}</td>
+    <td>${p.active ? '<span class="badge active">Actif</span>' : '<span class="badge cancelled">Inactif</span>'}</td></tr>`);
+  const rows = codes.map(c => {
+    const p = pmap[c.product_id];
+    return `<tr>
+    <td><b>${esc(c.product)}</b><br>${muted(p ? p.duration : '')}</td>
+    <td><code>••••••••••••</code></td>
+    <td>${badge(c.status)}</td>
     <td>${c.expires_at ? esc(c.expires_at) : muted('Sans expiration')}</td>
     <td>${c.customer ? esc(c.customer) + '<br>' + muted('commande #' + c.order_id) : '—'}</td>
     <td>${when(c.sold_at)}</td>
-    <td class="actions">${c.status === 'available' ? `<button class="danger" data-del="${c.id}">Supprimer</button>` : '—'}</td></tr>`);
+    <td class="actions">${c.status === 'available' ? `<button class="danger" data-del="${c.id}">Supprimer</button>` : '—'}</td></tr>`;
+  });
   root.innerHTML = `
   <div class="stats">
     ${statCard('Disponibles', s.available, 'Prêts à vendre', '✅')}
@@ -231,10 +244,14 @@ async function renderCodes(root) {
     ${statCard('Expirés', s.expired, 'Non vendables', '⏳')}
   </div>
   <div class="panel">
+    <div class="panel-head"><div><h2>Stock par produit</h2><p>Clique sur une ligne pour voir ses codes</p></div></div>
+    ${table(['Produit', 'Durée', 'Disponibles', 'Vendus', 'Expirés', 'État'], stockRows, 'Aucun produit. Ajoute un produit d’abord.')}
+  </div>
+  <div class="panel" style="margin-top:18px">
     <div class="section-toolbar">
       <div class="filters">
         <select id="fStatus"><option value="">Tous les statuts</option>${opt(['available', 'sold', 'expired'], codeFilter.status, x => STATUS[x])}</select>
-        <select id="fProduct"><option value="">Tous les produits</option>${products.map(p => `<option value="${p.id}" ${String(p.id) === codeFilter.product_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+        <select id="fProduct"><option value="">Tous les produits</option>${products.map(p => `<option value="${p.id}" ${String(p.id) === codeFilter.product_id ? 'selected' : ''}>${esc(p.name)} · ${esc(p.duration)}</option>`).join('')}</select>
       </div>
       <button class="primary" id="addCodes">＋ Ajouter des codes</button>
     </div>
@@ -243,6 +260,7 @@ async function renderCodes(root) {
   $('#fStatus').onchange = e => { codeFilter.status = e.target.value; navigate('codes'); };
   $('#fProduct').onchange = e => { codeFilter.product_id = e.target.value; navigate('codes'); };
   $('#addCodes').onclick = () => codesModal(products);
+  root.querySelectorAll('[data-pid]').forEach(r => r.onclick = () => { codeFilter = { status: 'available', product_id: r.dataset.pid }; navigate('codes'); });
   root.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
     if (!confirm('Supprimer ce code ?')) return;
     try { await api('/codes/' + b.dataset.del, { method: 'DELETE' }); toast('Code supprimé.'); navigate('codes'); }
@@ -251,7 +269,7 @@ async function renderCodes(root) {
 }
 function codesModal(products) {
   openModal('Ajouter des codes au stock', `
-    <label class="field">Produit<select name="product_id" required>${products.map(p => `<option value="${p.id}">${esc(p.name)} · ${money(p.price)}</option>`).join('')}</select></label>
+    <label class="field">Produit<select name="product_id" required>${products.map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(p.duration)} · ${money(p.price)}</option>`).join('')}</select></label>
     <label class="field">Date d’expiration (facultatif)<input name="expires_at" type="date"></label>
     <label class="field">Codes d’accès<textarea name="codes" rows="8" placeholder="Un code par ligne"></textarea></label>
     <label class="field">Ou importer un fichier (.txt ou .csv)<input type="file" id="codeFile" accept=".txt,.csv"></label>
