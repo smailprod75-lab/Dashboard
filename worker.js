@@ -212,6 +212,17 @@ async function products(request, env, user, url) {
   return fail('Route inconnue.', 404);
 }
 
+const HEADER_WORDS = ['produit', 'product', 'categorie', 'catégorie', 'category', 'libellé', 'libelle', 'code'];
+const normLabel = s => String(s ?? '').toLowerCase().replace(/[·•|]/g, ' ').replace(/\s+/g, ' ').trim();
+function matchProduct(label, products) {
+  const k = normLabel(label);
+  const exact = products.filter(p => [`${p.name} ${p.duration}`, `${p.category} ${p.duration}`].some(x => normLabel(x) === k));
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) return null;
+  const byName = products.filter(p => normLabel(p.name) === k || normLabel(p.category) === k);
+  return byName.length === 1 ? byName[0] : null;
+}
+
 // ---------- Codes et stock ----------
 async function codes(request, env, user, url) {
   const m = request.method, path = url.pathname, id = path.match(/^\/api\/codes\/(\d+)$/);
@@ -252,6 +263,43 @@ async function codes(request, env, user, url) {
     }
     await audit(env, user, 'codes.importés', `${added} code(s), produit #${productId}`);
     return json({ added, duplicates: clean.length - added, message: `${added} code(s) ajouté(s), ${clean.length - added} doublon(s) ignoré(s).` }, 201);
+  }
+  if (path === '/api/codes/auto' && m === 'POST') {
+    const b = await body(request);
+    const expires = b.expires_at ? String(b.expires_at).trim() : null;
+    if (expires && !DATE_RE.test(expires)) return fail("Date d'expiration invalide (format AAAA-MM-JJ).");
+    const lines = String(b.content || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (!lines.length) return fail('Le fichier ou la saisie est vide.');
+    if (lines.length > 5000) return fail('Maximum 5000 lignes par import.');
+    const products = (await env.DB.prepare('SELECT id, name, category, duration FROM products WHERE active=1').all()).results;
+    const groups = new Map(), unmatched = [];
+    let skipped = 0;
+    for (const line of lines) {
+      const parts = line.split(/[;,\t|]/).map(x => x.trim()).filter(Boolean);
+      if (parts.length < 2) { unmatched.push({ line, reason: 'Format attendu : Produit;Code' }); continue; }
+      const code = parts[parts.length - 1], label = parts.slice(0, -1).join(' ');
+      if (HEADER_WORDS.includes(normLabel(label))) { skipped++; continue; }
+      const p = matchProduct(label, products);
+      if (!p) { unmatched.push({ line, reason: `Produit « ${label} » introuvable ou ambigu` }); continue; }
+      if (!groups.has(p.id)) groups.set(p.id, { product: p, codes: new Set() });
+      groups.get(p.id).codes.add(code);
+    }
+    let added = 0, total = 0;
+    const summary = [];
+    for (const { product, codes: set } of groups.values()) {
+      const list = [...set];
+      let n = 0;
+      total += list.length;
+      for (let i = 0; i < list.length; i += 100) {
+        const res = await env.DB.batch(list.slice(i, i + 100).map(code => env.DB.prepare('INSERT OR IGNORE INTO access_codes(product_id,code,expires_at) VALUES(?,?,?)').bind(product.id, code, expires)));
+        n += res.reduce((sum, r) => sum + (r.meta.changes || 0), 0);
+      }
+      added += n;
+      summary.push({ product: `${product.name} · ${product.duration}`, added: n, duplicates: list.length - n });
+    }
+    await audit(env, user, 'codes.import_auto', `${added} code(s)`);
+    return json({ added, duplicates: total - added, skipped, unmatched_count: unmatched.length, unmatched: unmatched.slice(0, 50), summary,
+      message: `${added} code(s) ajouté(s), ${total - added} doublon(s), ${unmatched.length} ligne(s) non reconnue(s).` }, 201);
   }
   if (id && m === 'DELETE') {
     const r = await env.DB.prepare("DELETE FROM access_codes WHERE id=? AND status='available'").bind(id[1]).run();

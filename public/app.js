@@ -272,23 +272,43 @@ async function renderCodes(root) {
     catch (e) { toast(e.message); }
   });
 }
+function importReport(r) {
+  const tbl = (headers, rows, empty) => table(headers, rows.map(cols => `<tr>${cols.map(c => `<td>${c}</td>`).join('')}</tr>`), empty);
+  const summary = (r.summary || []).map(s => [esc(s.product), s.added, s.duplicates]);
+  const bad = (r.unmatched || []).map(u => [`<code>${esc(u.line)}</code>`, esc(u.reason)]);
+  openModal('Résultat de l’import', `
+    <p><b>${r.added}</b> code(s) ajouté(s) · <b>${r.duplicates}</b> doublon(s) · <b>${r.unmatched_count || 0}</b> ligne(s) non reconnue(s)</p>
+    ${tbl(['Produit', 'Ajoutés', 'Doublons'], summary, 'Aucun code ajouté.')}
+    ${r.unmatched_count ? '<p class="muted" style="margin-top:14px">Lignes non reconnues :</p>' + tbl(['Ligne', 'Raison'], bad, '') : ''}`, null);
+}
 function codesModal(products) {
   openModal('Ajouter des codes au stock', `
-    <label class="field">Produit<select name="product_id" required>${products.map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(p.duration)} · ${money(p.price)}</option>`).join('')}</select></label>
+    <label class="field">Produit
+      <select name="product_id">
+        <option value="">Détection automatique (chaque ligne indique le produit)</option>
+        ${products.map(p => `<option value="${p.id}">${esc(p.name)} · ${esc(p.duration)} · ${money(p.price)}</option>`).join('')}
+      </select></label>
     <label class="field">Date d’expiration (facultatif)<input name="expires_at" type="date"></label>
-    <label class="field">Codes d’accès<textarea name="codes" rows="8" placeholder="Un code par ligne"></textarea></label>
+    <label class="field">Codes d’accès<textarea name="codes" rows="8" placeholder="Détection automatique : Netflix 1 mois;ABCD-1234&#10;Produit choisi : ABCD-1234"></textarea></label>
     <label class="field">Ou importer un fichier (.txt ou .csv)<input type="file" id="codeFile" accept=".txt,.csv"></label>
-    <p class="muted">Les doublons sont ignorés. Maximum 5000 codes par import.</p>`,
+    <p class="muted">En détection automatique, chaque ligne doit être « Produit;Code », par exemple « Netflix 1 mois;ABCD-1234 ». Les doublons sont ignorés.</p>`,
     async data => {
-      const r = await api('/codes', { method: 'POST', body: JSON.stringify({ product_id: data.product_id, expires_at: data.expires_at || null, codes: data.codes }) });
-      toast(r.message); navigate('codes');
+      if (data.product_id) {
+        const codes = data.codes.split(/\r?\n/).map(l => l.split(/[;,\t|]/)[0].trim()).filter(Boolean).join('\n');
+        const r = await api('/codes', { method: 'POST', body: JSON.stringify({ product_id: data.product_id, expires_at: data.expires_at || null, codes }) });
+        toast(r.message); navigate('codes');
+      } else {
+        const r = await api('/codes/auto', { method: 'POST', body: JSON.stringify({ content: data.codes, expires_at: data.expires_at || null }) });
+        navigate('codes');
+        setTimeout(() => importReport(r), 0);
+      }
     },
     form => {
       form.querySelector('#codeFile').onchange = async e => {
         const file = e.target.files[0]; if (!file) return;
-        const lines = (await file.text()).split(/\r?\n/).map(l => l.split(/[;,]/)[0].trim()).filter(Boolean);
+        const text = (await file.text()).replace(/^\uFEFF/, '').trim();
         const ta = form.querySelector('[name=codes]');
-        ta.value = [ta.value.trim(), ...lines].filter(Boolean).join('\n');
+        ta.value = [ta.value.trim(), text].filter(Boolean).join('\n');
       };
     });
 }
