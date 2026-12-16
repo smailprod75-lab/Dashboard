@@ -6,7 +6,7 @@ MVP de gestion des ventes d'abonnements numériques, conçu pour être déployé
 
 - Authentification administrateur (secrets Cloudflare; token signé, durée 24h).
 - Dashboard : ventes et chiffre d'affaires du jour, total encaissé, clients, commandes en attente et stock.
-- CRUD minimal des produits (ajout et suppression; prix en DA, catégorie, durée, description).
+- Gestion des produits : ajout, modification, suppression protégée si le produit possède déjà du stock ou des commandes.
 - Import de codes d'accès (un code par ligne; dédoublonnage) et inventaire affiché sans exposer les codes.
 - Gestion clients (création, recherche).
 - Création de commandes, attribution du premier code disponible, statut pending/paid/cancelled et validation manuelle du paiement.
@@ -87,14 +87,14 @@ Cloudflare publie l'application à l'URL Worker/Pages attribuée. Pour déployer
 3. Choisis le dépôt et configure la commande de build/deploy selon le mode Worker. Pour ce projet, la méthode directe recommandée est le déploiement Wrangler ci-dessus, ou une pipeline GitHub Actions qui exécute `npm ci` puis `npx wrangler deploy`.
 4. Ajoute les secrets `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `JWT_SECRET` dans les paramètres du Worker Cloudflare; lie la base D1 `streamcards-db` avec le binding `DB`.
 
-Le projet contient `wrangler.toml` qui configure le point d’entrée `./src/worker.js`, les assets statiques `./public` et le binding D1. Le champ `database_id` doit être renseigné avant le déploiement.
+Le projet contient `wrangler.toml` qui configure le point d’entrée `./worker.js`, les assets statiques `./public` et le binding D1. L’identifiant D1 est déjà renseigné dans la configuration actuelle.
 
 ## Structure
 
 ```text
 Dashboard/
 ├── public/          # UI HTML, CSS et JS
-├── src/worker.js    # API Cloudflare Worker
+├── worker.js        # API Cloudflare Worker
 ├── schema.sql       # Schéma D1
 ├── seed.sql         # Catalogue démo optionnel
 ├── wrangler.toml    # Configuration Cloudflare
@@ -117,7 +117,7 @@ Ce dépôt est un **Cloudflare Worker avec Static Assets**. Il ne faut pas le co
 ```text
 package.json
 wrangler.toml
-src/worker.js
+worker.js
 public/index.html
 public/app.js
 public/styles.css
@@ -138,7 +138,7 @@ Le script `deploy` du `package.json` exécute explicitement `wrangler deploy --c
 
 ### Si l’erreur « The entry-point file at src/worker.js was not found » revient
 
-Cette erreur signifie que Wrangler est lancé depuis un dossier où `src/worker.js` n’existe pas. Dans GitHub, ouvre le dépôt et vérifie que le fichier est bien à `src/worker.js` (et non `Dashboard/src/worker.js` ou `Dashboard/Dashboard/src/worker.js`). Le dossier racine Cloudflare doit être le dossier qui contient simultanément `package.json`, `wrangler.toml`, `src/` et `public/`.
+Cette erreur signifie que Wrangler est lancé depuis un dossier où `src/worker.js` n’existe pas. Dans GitHub, ouvre le dépôt et vérifie que le fichier est bien à `src/worker.js` (et non `Dashboard/src/worker.js` ou `Dashboard/Dashboard/src/worker.js`). Le dossier racine Cloudflare doit être le dossier qui contient simultanément `package.json`, `wrangler.toml`, `worker.js` et `public/`.
 
-Avant le premier déploiement, remplace `REPLACE_WITH_YOUR_D1_DATABASE_ID` dans `wrangler.toml` par le véritable identifiant D1. Configure aussi les secrets `ADMIN_EMAIL`, `ADMIN_PASSWORD` et `JWT_SECRET` dans les paramètres du Worker.
+L’identifiant D1 est déjà enregistré dans `wrangler.toml`. Configure les secrets `ADMIN_EMAIL`, `ADMIN_PASSWORD` et `JWT_SECRET` dans les paramètres du Worker.
 
