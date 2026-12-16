@@ -1,34 +1,106 @@
-const $=s=>document.querySelector(s);const $$=s=>document.querySelectorAll(s);let token=localStorage.getItem('sc_token')||'',currentPage='dashboard',cache={products:[],customers:[],orders:[],codes:[]};
-const money=n=>new Intl.NumberFormat('fr-DZ',{style:'currency',currency:'DZD',maximumFractionDigits:0}).format(Number(n||0));const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const date=s=>s?new Date(s.replace(' ','T')+'Z').toLocaleString('fr-DZ',{dateStyle:'short',timeStyle:'short'}):'—';
-function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),2800)}
-async function api(path,opts={}){const headers={'content-type':'application/json',...(opts.headers||{})};if(token)headers.authorization='Bearer '+token;const res=await fetch('/api'+path,{...opts,headers});let data={};try{data=await res.json()}catch{}if(!res.ok)throw new Error(data.error||`Erreur ${res.status}`);return data}
-function showLogin(){ $('#app').classList.add('hidden');$('#loginScreen').classList.remove('hidden') }function showApp(email){$('#loginScreen').classList.add('hidden');$('#app').classList.remove('hidden');$('#userEmail').textContent=email||'Admin';$('#today').textContent=new Date().toLocaleDateString('fr-DZ',{day:'2-digit',month:'short',year:'numeric'});navigate('dashboard')}
-$('#loginForm').addEventListener('submit',async e=>{e.preventDefault();$('#loginError').textContent='';try{const data=await api('/auth/login',{method:'POST',body:JSON.stringify({email:$('#loginEmail').value,password:$('#loginPassword').value})});token=data.token;localStorage.setItem('sc_token',token);showApp(data.user.email)}catch(err){$('#loginError').textContent=err.message}});
-$('#logout').addEventListener('click',()=>{token='';localStorage.removeItem('sc_token');showLogin()});$('#nav').addEventListener('click',e=>{const b=e.target.closest('[data-page]');if(b)navigate(b.dataset.page)});
-const titles={dashboard:['Tableau de bord',"Bonjour, Admin 👋", "Voici un aperçu de ton activité aujourd'hui."],products:['Produits','Catalogue des abonnements','Ajoute, modifie ou retire tes produits.'],codes:['Codes & stock','Inventaire des codes','Gère les codes disponibles pour chaque produit.'],orders:['Commandes','Suivi des commandes','Consulte les ventes et actualise leur statut.'],customers:['Clients','Gestion des clients','Retrouve les informations de tes clients.']};
-async function navigate(page){currentPage=page;$$('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const t=titles[page]||titles.dashboard;$('#pageName').textContent=t[0];$('#heading').textContent=t[1];$('#subheading').textContent=t[2];try{await renderPage(page)}catch(err){$('#pageContent').innerHTML=`<div class="panel error">${esc(err.message)}</div>`;if(err.message.includes('Session')){token='';localStorage.removeItem('sc_token');showLogin()}}}
-function table(headers,rows){if(!rows.length)return '<div class="empty">Aucune donnée pour le moment.</div>';return `<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`}
-function statusBadge(status){const labels={paid:'Payée',pending:'En attente',cancelled:'Annulée',available:'Disponible',sold:'Vendu'};return `<span class="badge ${esc(status)}">${labels[status]||esc(status)}</span>`}
-async function renderPage(page){const root=$('#pageContent');if(page==='dashboard'){await renderDashboard(root);return}
-if(page==='products'){
-cache.products=await api('/products');
-const productRows=list=>list.map(p=>`<tr><td><b>${esc(p.name)}</b><br><small style="color:#7186aa">${esc(p.description)}</small></td><td>${esc(p.category)}</td><td>${esc(p.duration)}</td><td><b>${money(p.price)}</b></td><td>${money(p.purchase_price)}</td><td>${p.stock}</td><td>${p.active?'<span class="badge active">Actif</span>':'<span class="badge cancelled">Inactif</span>'}</td><td><button class="secondary" data-edit="${p.id}">Modifier</button> <button class="danger" data-delete="${p.id}">Supprimer</button></td></tr>`);
-root.innerHTML=`<div class="panel"><div class="section-toolbar"><input class="search-input" id="tableSearch" placeholder="Rechercher un produit…"><button class="primary" id="addProduct">＋ Ajouter un produit</button></div><div id="tableContent">${table(['Produit','Catégorie','Durée','Prix vente','Prix achat','Stock','État','Action'],productRows(cache.products))}</div></div>`;
-const productForm=p=>`<label class="field">Nom du produit<input name="name" required value="${esc(p.name||'')}" placeholder="Ex. IPTV Premium"></label><label class="field">Catégorie<input name="category" required value="${esc(p.category||'Autres')}"></label><label class="field">Durée<input name="duration" required value="${esc(p.duration||'1 mois')}" placeholder="1 mois"></label><label class="field">Prix de vente (DA)<input name="price" type="number" min="0" required value="${p.price??''}"></label><label class="field">Prix d’achat (DA)<input name="purchase_price" type="number" min="0" required value="${p.purchase_price??0}"></label><label class="field">Description<textarea name="description" placeholder="Description courte">${esc(p.description||'')}</textarea></label><label class="field">État<select name="active"><option value="true" ${p.active===0?'':'selected'}>Actif</option><option value="false" ${p.active===0?'selected':''}>Inactif</option></select></label>`;
-$('#addProduct').onclick=()=>openModal('Ajouter un produit',productForm({}),async b=>{b.active=b.active!=='false';await api('/products',{method:'POST',body:JSON.stringify(b)});toast('Produit ajouté');navigate('products')});
-function wireProductActions(){
-$$('[data-edit]').forEach(btn=>btn.onclick=()=>{const p=cache.products.find(x=>x.id===Number(btn.dataset.edit));if(!p)return;openModal('Modifier le produit',productForm(p),async b=>{b.active=b.active!=='false';await api('/products/'+p.id,{method:'PUT',body:JSON.stringify(b)});toast('Produit modifié');navigate('products')})});
-wireDeletes();
-}
-$('#tableSearch').oninput=e=>{const q=e.target.value.toLowerCase();$('#tableContent').innerHTML=table(['Produit','Catégorie','Durée','Prix vente','Prix achat','Stock','État','Action'],productRows(cache.products.filter(p=>p.name.toLowerCase().includes(q)||p.category.toLowerCase().includes(q))));wireProductActions()};
-wireProductActions();return}
-if(page==='codes'){const [codes,products]=await Promise.all([api('/codes'),api('/products')]);cache.codes=codes;cache.products=products;root.innerHTML=`<div class="panel"><div class="section-toolbar"><div><b>Codes en stock</b><p style="color:var(--muted);font-size:11px;margin:6px 0 0">Les codes sont affectés à la vente lors de la création d'une commande.</p></div><button class="primary" id="addCodes">＋ Ajouter des codes</button></div>${table(['Produit','Code (masqué)','Statut','Ajouté le'],codes.map(c=>`<tr><td>${esc(c.product)}</td><td><code>••••••••••••</code></td><td>${statusBadge(c.status)}</td><td>${date(c.created_at)}</td></tr>`))}</div>`;$('#addCodes').onclick=()=>openModal('Ajouter des codes au stock',`<label class="field">Produit<select name="product_id" required>${products.map(p=>`<option value="${p.id}">${esc(p.name)} · ${money(p.price)}</option>`).join('')}</select></label><label class="field">Codes d'accès<textarea name="codes" required placeholder="Un code par ligne\nCODE-XXXX-YYYY\nCODE-AAAA-BBBB"></textarea></label><p style="color:#8297ba;font-size:11px">Les doublons sont ignorés. Maximum 500 codes par ajout.</p>`,async b=>{const r=await api('/codes',{method:'POST',body:JSON.stringify(b)});toast(r.message);navigate('codes')});return}
-if(page==='customers'){cache.customers=await api('/customers');root.innerHTML=`<div class="panel"><div class="section-toolbar"><input class="search-input" id="tableSearch" placeholder="Rechercher un client…"><button class="primary" id="addCustomer">＋ Ajouter un client</button></div><div id="tableContent">${table(['Nom','Email','Téléphone','Notes','Inscrit le'],cache.customers.map(c=>`<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.email||'—')}</td><td>${esc(c.phone||'—')}</td><td>${esc(c.notes||'—')}</td><td>${date(c.created_at)}</td></tr>`))}</div></div>`;$('#addCustomer').onclick=()=>openModal('Ajouter un client',`<label class="field">Nom complet<input name="name" required></label><label class="field">Email<input name="email" type="email"></label><label class="field">Téléphone<input name="phone" placeholder="05 / 06 / 07…"></label><label class="field">Notes<textarea name="notes"></textarea></label>`,async b=>{await api('/customers',{method:'POST',body:JSON.stringify(b)});toast('Client ajouté');navigate('customers')});$('#tableSearch').oninput=e=>{const q=e.target.value.toLowerCase();$('#tableContent').innerHTML=table(['Nom','Email','Téléphone','Notes','Inscrit le'],cache.customers.filter(c=>c.name.toLowerCase().includes(q)||String(c.phone).includes(q)||c.email.toLowerCase().includes(q)).map(c=>`<tr><td><b>${esc(c.name)}</b></td><td>${esc(c.email||'—')}</td><td>${esc(c.phone||'—')}</td><td>${esc(c.notes||'—')}</td><td>${date(c.created_at)}</td></tr>`))};return}
-if(page==='orders'){const [orders,customers,products]=await Promise.all([api('/orders'),api('/customers'),api('/products')]);cache.orders=orders;cache.customers=customers;cache.products=products;root.innerHTML=`<div class="panel"><div class="section-toolbar"><input class="search-input" id="tableSearch" placeholder="Rechercher une commande…"><button class="primary" id="addOrder">＋ Nouvelle commande</button></div><div id="tableContent">${ordersTable(orders)}</div></div>`;$('#addOrder').onclick=()=>openModal('Créer une commande',`<label class="field">Client<select name="customer_id" required>${customers.map(c=>`<option value="${c.id}">${esc(c.name)} ${esc(c.phone||'')}</option>`).join('')}</select></label><label class="field">Produit<select name="product_id" required>${products.map(p=>`<option value="${p.id}" data-price="${p.price}">${esc(p.name)} · ${money(p.price)} (stock ${p.stock})</option>`).join('')}</select></label><label class="field">Montant (DA)<input name="amount" type="number" min="0" required></label><label class="field">Paiement<select name="payment_method"><option value="manual">Manuel / espèces</option><option value="baridimob">BaridiMob</option><option value="virement">Virement</option><option value="autre">Autre</option></select></label><label class="field">Statut<select name="status"><option value="pending">En attente</option><option value="paid">Payée</option></select></label>`,async b=>{const r=await api('/orders',{method:'POST',body:JSON.stringify(b)});toast(`Commande #${r.id} créée. Code attribué : ${r.access_code}`);navigate('orders')},form=>{const sel=form.querySelector('[name=product_id]'),amount=form.querySelector('[name=amount]');const update=()=>amount.value=sel.selectedOptions[0]?.dataset.price||0;sel.onchange=update;update()});$('#tableSearch').oninput=e=>{const q=e.target.value.toLowerCase();$('#tableContent').innerHTML=ordersTable(orders.filter(o=>String(o.id).includes(q)||o.customer.toLowerCase().includes(q)||o.product.toLowerCase().includes(q)));wireStatus()};wireStatus();return}}
-function ordersTable(orders){return table(['N°','Client','Produit','Montant','Paiement','Statut','Date','Action'],orders.map(o=>`<tr><td>#${o.id}</td><td><b>${esc(o.customer)}</b><br><small style="color:#7186aa">${esc(o.phone||'')}</small></td><td>${esc(o.product)}</td><td><b>${money(o.amount)}</b></td><td>${esc(o.payment_method)}</td><td>${statusBadge(o.status)}</td><td>${date(o.created_at)}</td><td>${o.status==='pending'?`<button class="secondary" data-paid="${o.id}">Valider paiement</button>`:'—'}</td></tr>`))}
-function wireStatus(){ $$('[data-paid]').forEach(b=>b.onclick=async()=>{try{await api(`/orders/${b.dataset.paid}/status`,{method:'PATCH',body:JSON.stringify({status:'paid'})});toast('Paiement validé');navigate('orders')}catch(e){toast(e.message)}})}function wireDeletes(){$$('[data-delete]').forEach(b=>b.onclick=async()=>{if(!confirm('Supprimer ce produit ? Cette action est définitive.'))return;try{await api(`/products/${b.dataset.delete}`,{method:'DELETE'});toast('Produit supprimé');navigate('products')}catch(e){toast(e.message)}})}
-function openModal(title,html,onSave,afterRender){const dlg=$('#modal'),form=$('#modalForm');$('#modalTitle').textContent=title;$('#modalBody').innerHTML=html;$('#modalSubmit').textContent='Enregistrer';form.dataset.save='1';form.onsubmit=async e=>{e.preventDefault();const btn=$('#modalSubmit');btn.disabled=true;try{const fd=new FormData(form),data=Object.fromEntries(fd.entries());await onSave(data);dlg.close()}catch(err){toast(err.message)}finally{btn.disabled=false}};if(afterRender)afterRender(form);dlg.showModal()}
+const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = n => new Intl.NumberFormat('fr-DZ', { style: 'currency', currency: 'DZD', maximumFractionDigits: 0 }).format(Number(n || 0));
+const when = s => {
+  if (!s) return '—';
+  const long = String(s).length > 10;
+  const iso = long ? String(s).replace(' ', 'T') + 'Z' : String(s) + 'T00:00:00';
+  return new Date(iso).toLocaleString('fr-DZ', long ? { dateStyle: 'short', timeStyle: 'short' } : { dateStyle: 'short' });
+};
+const STATUS = { paid: 'Payée', pending: 'En attente', cancelled: 'Annulée', refunded: 'Remboursée', available: 'Disponible', sold: 'Vendue', expired: 'Expiré' };
+const PAYMENTS = { manual: 'Espèces / manuel', baridimob: 'BaridiMob', virement: 'Virement', autre: 'Autre' };
+const KINDS = { vente: 'Vente', remboursement: 'Remboursement', 'dépense': 'Dépense' };
+const badge = s => `<span class="badge ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
+const muted = s => `<small class="muted">${esc(s)}</small>`;
+const opt = (list, selected, label = x => x) => list.map(x => `<option value="${esc(x)}" ${String(x) === String(selected) ? 'selected' : ''}>${esc(label(x))}</option>`).join('');
+const statCard = (label, value, foot, icon) => `<div class="stat-card"><div class="stat-top">${esc(label)} <span class="stat-icon">${icon}</span></div><div class="stat-value">${value}</div><div class="stat-foot">${esc(foot)}</div></div>`;
+const table = (headers, rows, empty = 'Aucune donnée pour le moment.') => rows.length
+  ? `<div class="table-wrap"><table><thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+  : `<div class="empty">${empty}</div>`;
+
+let token = localStorage.getItem('sc_token') || '';
+let currentPage = 'dashboard';
 let dashPeriod = 'day';
+let financeMonth = '';
+let meta = { categories: [], durations: [], order_statuses: [], payment_methods: [] };
+let codeFilter = { status: '', product_id: '' };
+let orderFilter = { status: '', q: '' };
+
+// ---------- Session et API ----------
+function showLogin() { $('#app').classList.add('hidden'); $('#loginScreen').classList.remove('hidden'); }
+function showApp(email) {
+  $('#loginScreen').classList.add('hidden'); $('#app').classList.remove('hidden');
+  $('#userEmail').textContent = email || 'Admin';
+  $('#today').textContent = new Date().toLocaleDateString('fr-DZ', { day: '2-digit', month: 'short', year: 'numeric' });
+  navigate(currentPage);
+}
+function logout() { token = ''; localStorage.removeItem('sc_token'); showLogin(); }
+async function api(path, opts = {}) {
+  const headers = { 'content-type': 'application/json', ...(opts.headers || {}) };
+  if (token) headers.authorization = 'Bearer ' + token;
+  const res = await fetch('/api' + path, { ...opts, headers });
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (res.status === 401 && path !== '/auth/login' && path !== '/auth/credentials') { logout(); throw new Error('Session expirée. Reconnecte-toi.'); }
+  if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
+  return data;
+}
+async function loadMeta() { meta = await api('/categories'); }
+function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), 3000); }
+
+$('#loginForm').addEventListener('submit', async e => {
+  e.preventDefault(); $('#loginError').textContent = '';
+  try {
+    const data = await api('/auth/login', { method: 'POST', body: JSON.stringify({ email: $('#loginEmail').value, password: $('#loginPassword').value }) });
+    token = data.token; localStorage.setItem('sc_token', token);
+    $('#loginPassword').value = '';
+    await loadMeta(); showApp(data.user.email);
+  } catch (err) { $('#loginError').textContent = err.message; }
+});
+$('#logout').addEventListener('click', logout);
+$('#nav').addEventListener('click', e => { const b = e.target.closest('[data-page]'); if (b) navigate(b.dataset.page); });
+
+// ---------- Navigation et modales ----------
+const TITLES = {
+  dashboard: ['Tableau de bord', 'Bonjour, Admin 👋', 'Voici un aperçu de ton activité.'],
+  products: ['Produits', 'Catalogue des abonnements', 'Prix, durées, catégories et stock.'],
+  codes: ['Codes & stock', 'Inventaire des codes', 'Importe, suis et contrôle les codes d’accès.'],
+  orders: ['Commandes', 'Ventes et paiements', 'Crée des ventes, valide, annule ou rembourse.'],
+  customers: ['Clients', 'Gestion des clients', 'Coordonnées, historique et total dépensé.'],
+  finance: ['Finances', 'Revenus, dépenses et bénéfices', 'Suis les mouvements et le bénéfice réel.'],
+  settings: ['Paramètres', 'Boutique et sécurité', 'Informations, identifiants, sauvegarde et journal.']
+};
+const PAGES = { dashboard: renderDashboard, products: renderProducts, codes: renderCodes, orders: renderOrders, customers: renderCustomers, finance: renderFinance, settings: renderSettings };
+
+async function navigate(page) {
+  currentPage = page;
+  $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
+  const t = TITLES[page] || TITLES.dashboard;
+  $('#pageName').textContent = t[0]; $('#heading').textContent = t[1]; $('#subheading').textContent = t[2];
+  $('#pageContent').innerHTML = '<div class="empty">Chargement…</div>';
+  try { await PAGES[page]($('#pageContent')); }
+  catch (err) { $('#pageContent').innerHTML = `<div class="panel error">${esc(err.message)}</div>`; }
+}
+
+function openModal(title, html, onSave, afterRender) {
+  const dlg = $('#modal'), form = $('#modalForm');
+  $('#modalTitle').textContent = title;
+  $('#modalBody').innerHTML = html;
+  $('#modalSubmit').style.display = onSave ? '' : 'none';
+  $('#modalSubmit').disabled = false;
+  form.onsubmit = onSave ? async e => {
+    e.preventDefault();
+    const btn = $('#modalSubmit'); btn.disabled = true;
+    try { await onSave(Object.fromEntries(new FormData(form).entries()), form); dlg.close(); }
+    catch (err) { toast(err.message); }
+    finally { btn.disabled = false; }
+  } : e => { e.preventDefault(); dlg.close(); };
+  if (afterRender) afterRender(form);
+  dlg.showModal();
+}
+
+// ---------- Graphique ----------
 function shortLabel(l) { return l.length === 7 ? `${l.slice(5, 7)}/${l.slice(2, 4)}` : `${l.slice(8, 10)}/${l.slice(5, 7)}`; }
 function barChart(labels, values) {
   const w = 640, h = 240, pad = 30, max = Math.max(1, ...values), bw = (w - pad * 2) / labels.length, step = Math.ceil(labels.length / 6);
@@ -39,37 +111,399 @@ function barChart(labels, values) {
   const ticks = labels.map((l, i) => i % step === 0 ? `<text class="tick" x="${(pad + i * bw + bw / 2).toFixed(1)}" y="${h - 8}" text-anchor="middle">${esc(shortLabel(l))}</text>` : '').join('');
   return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Graphique des ventes">${bars}${ticks}</svg>`;
 }
+
+// ---------- Tableau de bord ----------
 async function renderDashboard(root) {
   const d = await api('/dashboard?period=' + dashPeriod);
-  cache.products = d.products || [];
   const periods = { day: 'Jour', week: 'Semaine', month: 'Mois' };
   const tabs = Object.entries(periods).map(([k, v]) => `<button class="tab ${k === dashPeriod ? 'active' : ''}" data-period="${k}">${v}</button>`).join('');
   const top = (d.top || []).map((p, i) => `<li><span class="rank">${i + 1}</span><div><b>${esc(p.name)}</b><small>${p.count} vente(s)</small></div><strong>${money(p.revenue)}</strong></li>`).join('') || '<div class="empty">Aucune vente pour le moment.</div>';
-  const recent = table(['Client', 'Produit', 'Montant', 'Statut'], (d.recent || []).map(o => `<tr><td>${esc(o.customer)}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${statusBadge(o.status)}</td></tr>`));
-  const products = (d.products || []).map(p => `<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)} · ${esc(p.description || 'Abonnement numérique')}</p><div class="product-price">${money(p.price)} <small>/ durée</small></div><span class="stock-pill">${p.stock} code(s) disponible(s)</span></article>`).join('') || '<div class="empty">Ajoute ton premier produit.</div>';
+  const recent = table(['Client', 'Produit', 'Montant', 'Statut'], (d.recent || []).map(o => `<tr><td>${esc(o.customer)}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${badge(o.status)}</td></tr>`));
+  const products = (d.products || []).map(p => `<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)}</p><div class="product-price">${money(p.price)}</div><span class="stock-pill">${p.stock} code(s) disponible(s)</span></article>`).join('') || '<div class="empty">Ajoute ton premier produit.</div>';
   root.innerHTML = `
   <div class="stats">
-    <div class="stat-card"><div class="stat-top">Chiffre d'affaires total <span class="stat-icon">💰</span></div><div class="stat-value">${money(d.totalRevenue)}</div><div class="stat-foot">Commandes payées</div></div>
-    <div class="stat-card"><div class="stat-top">Bénéfice estimé <span class="stat-icon">📈</span></div><div class="stat-value">${money(d.totalProfit)}</div><div class="stat-foot">Après prix d'achat</div></div>
-    <div class="stat-card"><div class="stat-top">Nombre de ventes <span class="stat-icon">🛒</span></div><div class="stat-value">${d.totalSales}</div><div class="stat-foot">Aujourd'hui : ${d.today.count} · ${money(d.today.revenue)}</div></div>
-    <div class="stat-card"><div class="stat-top">Clients <span class="stat-icon">♙</span></div><div class="stat-value">${d.customers}</div><div class="stat-foot">${d.pending} commande(s) en attente</div></div><div class="stat-card"><div class="stat-top">Codes disponibles <span class="stat-icon">▣</span></div><div class="stat-value">${d.stock}</div><div class="stat-foot">Codes prêts à être vendus</div></div>
+    ${statCard('Chiffre d’affaires total', money(d.totalRevenue), 'Commandes payées', '💰')}
+    ${statCard('Bénéfice estimé', money(d.totalProfit), 'Après prix d’achat', '📈')}
+    ${statCard('Nombre de ventes', d.totalSales, `Aujourd’hui : ${d.today.count} · ${money(d.today.revenue)}`, '🛒')}
+    ${statCard('Clients', d.customers, `${d.pending} commande(s) en attente`, '♙')}
   </div>
   <div class="dashboard-grid">
     <div class="panel">
-      <div class="panel-head"><div><h2>Ventes</h2><p>Chiffre d'affaires par ${periods[dashPeriod].toLowerCase()}</p></div><div class="tabs">${tabs}</div></div>
+      <div class="panel-head"><div><h2>Ventes</h2><p>Chiffre d’affaires par ${periods[dashPeriod].toLowerCase()}</p></div><div class="tabs">${tabs}</div></div>
       ${barChart(d.chart.labels, d.chart.revenue)}
-      <div class="panel-head" style="margin-top:20px"><div><h2>Dernières transactions</h2></div><button class="link-button" data-action="orders">Tout voir →</button></div>
+      <div class="panel-head" style="margin-top:20px"><h2>Dernières transactions</h2><button class="link-button" data-go="orders">Tout voir →</button></div>
       ${recent}
     </div>
     <div class="panel">
-      <div class="panel-head"><div><h2>Produits les plus vendus</h2><p>Classement par nombre de ventes</p></div></div>
+      <div class="panel-head"><div><h2>Produits les plus vendus</h2></div></div>
       <ul class="top-list">${top}</ul>
-      <div class="panel-head" style="margin-top:22px"><div><h2>Nos abonnements</h2><p>Catalogue et stock disponible</p></div><button class="link-button" data-action="products">Voir tout →</button></div>
+      <div class="panel-head" style="margin-top:22px"><h2>Nos abonnements</h2><button class="link-button" data-go="products">Voir tout →</button></div>
       <div class="product-grid">${products}</div>
     </div>
   </div>`;
   root.querySelectorAll('[data-period]').forEach(b => b.onclick = () => { dashPeriod = b.dataset.period; navigate('dashboard'); });
-  root.querySelectorAll('[data-action]').forEach(b => b.onclick = () => navigate(b.dataset.action));
+  root.querySelectorAll('[data-go]').forEach(b => b.onclick = () => navigate(b.dataset.go));
 }
 
-(async()=>{if(token){try{const me=await api('/auth/me');showApp(me.user.email)}catch{token='';localStorage.removeItem('sc_token');showLogin()}}else showLogin()})();
+// ---------- Produits ----------
+function productForm(p) {
+  return `<label class="field">Nom du produit<input name="name" required value="${esc(p.name || '')}" placeholder="Ex. IPTV Premium"></label>
+  <label class="field">Catégorie<select name="category">${opt(meta.categories, p.category || 'Autres')}</select></label>
+  <label class="field">Durée<select name="duration">${opt(meta.durations, p.duration || '1 mois')}</select></label>
+  <div class="grid-2">
+    <label class="field">Prix de vente (DA)<input name="price" type="number" min="0" required value="${p.price ?? ''}"></label>
+    <label class="field">Prix d’achat (DA)<input name="purchase_price" type="number" min="0" required value="${p.purchase_price ?? 0}"></label>
+  </div>
+  <label class="field">Description<textarea name="description">${esc(p.description || '')}</textarea></label>
+  <label class="check"><input type="checkbox" name="active" ${p.active === 0 ? '' : 'checked'}> Produit actif</label>`;
+}
+function productModal(p) {
+  const isNew = !p;
+  openModal(isNew ? 'Ajouter un produit' : 'Modifier le produit', productForm(p || {}), async (data, form) => {
+    const body = { name: data.name, category: data.category, duration: data.duration, price: data.price, purchase_price: data.purchase_price || 0, description: data.description || '', active: form.querySelector('[name=active]').checked };
+    await api(isNew ? '/products' : `/products/${p.id}`, { method: isNew ? 'POST' : 'PUT', body: JSON.stringify(body) });
+    toast(isNew ? 'Produit ajouté.' : 'Produit modifié.');
+    navigate('products');
+  });
+}
+async function renderProducts(root) {
+  const products = await api('/products');
+  root.innerHTML = `<div class="panel">
+    <div class="section-toolbar"><input class="search-input" id="q" placeholder="Rechercher un produit…"><button class="primary" id="add">＋ Ajouter un produit</button></div>
+    <div id="tableContent"></div></div>`;
+  const rows = list => list.map(p => `<tr>
+    <td><b>${esc(p.name)}</b><br>${muted(p.description || '')}</td>
+    <td>${esc(p.category)}</td><td>${esc(p.duration)}</td>
+    <td><b>${money(p.price)}</b><br>${muted('achat ' + money(p.purchase_price))}</td>
+    <td>${money(p.price - p.purchase_price)}</td>
+    <td>${p.stock}<br>${muted(p.sold + ' vendu(s)')}</td>
+    <td>${p.active ? '<span class="badge active">Actif</span>' : '<span class="badge cancelled">Inactif</span>'}</td>
+    <td class="actions"><button class="secondary" data-edit="${p.id}">Modifier</button>
+      <button class="secondary" data-toggle="${p.id}" data-active="${p.active}">${p.active ? 'Désactiver' : 'Activer'}</button>
+      <button class="danger" data-delete="${p.id}">Supprimer</button></td></tr>`);
+  const wire = () => {
+    $$('#tableContent [data-edit]').forEach(b => b.onclick = () => productModal(products.find(p => p.id === Number(b.dataset.edit))));
+    $$('#tableContent [data-toggle]').forEach(b => b.onclick = async () => {
+      try { await api(`/products/${b.dataset.toggle}/active`, { method: 'PATCH', body: JSON.stringify({ active: b.dataset.active !== '1' }) }); toast('Produit mis à jour.'); navigate('products'); }
+      catch (e) { toast(e.message); }
+    });
+    $$('#tableContent [data-delete]').forEach(b => b.onclick = async () => {
+      if (!confirm('Supprimer ce produit ?')) return;
+      try { await api(`/products/${b.dataset.delete}`, { method: 'DELETE' }); toast('Produit supprimé.'); navigate('products'); }
+      catch (e) { toast(e.message); }
+    });
+  };
+  const draw = () => {
+    const q = $('#q').value.trim().toLowerCase();
+    const list = products.filter(p => !q || p.name.toLowerCase().includes(q) || p.category.toLowerCase().includes(q));
+    $('#tableContent').innerHTML = table(['Produit', 'Catégorie', 'Durée', 'Prix', 'Marge', 'Stock', 'État', 'Actions'], rows(list), 'Aucun produit. Ajoute le premier.');
+    wire();
+  };
+  $('#q').oninput = draw;
+  $('#add').onclick = () => productModal(null);
+  draw();
+}
+
+// ---------- Codes et stock ----------
+async function renderCodes(root) {
+  const [s, products] = await Promise.all([api('/codes/summary'), api('/products')]);
+  const qs = new URLSearchParams(Object.entries(codeFilter).filter(([, v]) => v));
+  const codes = await api('/codes' + (qs.toString() ? '?' + qs : ''));
+  const rows = codes.map(c => `<tr>
+    <td>${esc(c.product)}</td><td><code>••••••••••••</code></td><td>${badge(c.status)}</td>
+    <td>${c.expires_at ? esc(c.expires_at) : muted('Sans expiration')}</td>
+    <td>${c.customer ? esc(c.customer) + '<br>' + muted('commande #' + c.order_id) : '—'}</td>
+    <td>${when(c.sold_at)}</td>
+    <td class="actions">${c.status === 'available' ? `<button class="danger" data-del="${c.id}">Supprimer</button>` : '—'}</td></tr>`);
+  root.innerHTML = `
+  <div class="stats">
+    ${statCard('Disponibles', s.available, 'Prêts à vendre', '✅')}
+    ${statCard('Vendus', s.sold, 'Affectés à une commande', '🛒')}
+    ${statCard('Expirés', s.expired, 'Non vendables', '⏳')}
+  </div>
+  <div class="panel">
+    <div class="section-toolbar">
+      <div class="filters">
+        <select id="fStatus"><option value="">Tous les statuts</option>${opt(['available', 'sold', 'expired'], codeFilter.status, x => STATUS[x])}</select>
+        <select id="fProduct"><option value="">Tous les produits</option>${products.map(p => `<option value="${p.id}" ${String(p.id) === codeFilter.product_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+      </div>
+      <button class="primary" id="addCodes">＋ Ajouter des codes</button>
+    </div>
+    ${table(['Produit', 'Code', 'Statut', 'Expire le', 'Client', 'Vendu le', 'Actions'], rows, 'Aucun code pour ce filtre.')}
+  </div>`;
+  $('#fStatus').onchange = e => { codeFilter.status = e.target.value; navigate('codes'); };
+  $('#fProduct').onchange = e => { codeFilter.product_id = e.target.value; navigate('codes'); };
+  $('#addCodes').onclick = () => codesModal(products);
+  root.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
+    if (!confirm('Supprimer ce code ?')) return;
+    try { await api('/codes/' + b.dataset.del, { method: 'DELETE' }); toast('Code supprimé.'); navigate('codes'); }
+    catch (e) { toast(e.message); }
+  });
+}
+function codesModal(products) {
+  openModal('Ajouter des codes au stock', `
+    <label class="field">Produit<select name="product_id" required>${products.map(p => `<option value="${p.id}">${esc(p.name)} · ${money(p.price)}</option>`).join('')}</select></label>
+    <label class="field">Date d’expiration (facultatif)<input name="expires_at" type="date"></label>
+    <label class="field">Codes d’accès<textarea name="codes" rows="8" placeholder="Un code par ligne"></textarea></label>
+    <label class="field">Ou importer un fichier (.txt ou .csv)<input type="file" id="codeFile" accept=".txt,.csv"></label>
+    <p class="muted">Les doublons sont ignorés. Maximum 5000 codes par import.</p>`,
+    async data => {
+      const r = await api('/codes', { method: 'POST', body: JSON.stringify({ product_id: data.product_id, expires_at: data.expires_at || null, codes: data.codes }) });
+      toast(r.message); navigate('codes');
+    },
+    form => {
+      form.querySelector('#codeFile').onchange = async e => {
+        const file = e.target.files[0]; if (!file) return;
+        const lines = (await file.text()).split(/\r?\n/).map(l => l.split(/[;,]/)[0].trim()).filter(Boolean);
+        const ta = form.querySelector('[name=codes]');
+        ta.value = [ta.value.trim(), ...lines].filter(Boolean).join('\n');
+      };
+    });
+}
+
+// ---------- Clients ----------
+async function renderCustomers(root) {
+  root.innerHTML = `<div class="panel">
+    <div class="section-toolbar"><input class="search-input" id="q" placeholder="Rechercher par nom, téléphone ou email…"><button class="primary" id="addCustomer">＋ Ajouter un client</button></div>
+    <div id="tableContent"></div></div>`;
+  const load = async () => {
+    const list = await api('/customers?q=' + encodeURIComponent($('#q').value.trim()));
+    $('#tableContent').innerHTML = table(['Nom', 'Téléphone', 'Email', 'Achats payés', 'Total dépensé', 'Actions'], list.map(c => `<tr>
+      <td><b>${esc(c.name)}</b>${c.notes ? '<br>' + muted(c.notes) : ''}</td>
+      <td>${esc(c.phone || '—')}</td><td>${esc(c.email || '—')}</td><td>${c.orders_paid}</td><td><b>${money(c.total_spent)}</b></td>
+      <td class="actions"><button class="secondary" data-hist="${c.id}">Historique</button>
+        <button class="secondary" data-edit="${c.id}">Modifier</button>
+        <button class="danger" data-del="${c.id}">Supprimer</button></td></tr>`), 'Aucun client pour le moment.');
+    $$('#tableContent [data-hist]').forEach(b => b.onclick = () => customerHistory(b.dataset.hist));
+    $$('#tableContent [data-edit]').forEach(b => b.onclick = () => customerModal(list.find(c => c.id === Number(b.dataset.edit))));
+    $$('#tableContent [data-del]').forEach(b => b.onclick = async () => {
+      if (!confirm('Supprimer ce client ?')) return;
+      try { await api('/customers/' + b.dataset.del, { method: 'DELETE' }); toast('Client supprimé.'); navigate('customers'); }
+      catch (e) { toast(e.message); }
+    });
+  };
+  let timer;
+  $('#q').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+  $('#addCustomer').onclick = () => customerModal(null);
+  await load();
+}
+function customerModal(c) {
+  const isNew = !c;
+  openModal(isNew ? 'Ajouter un client' : 'Modifier le client', `
+    <label class="field">Nom complet<input name="name" required value="${esc(c?.name || '')}"></label>
+    <label class="field">Email<input name="email" type="email" value="${esc(c?.email || '')}"></label>
+    <label class="field">Téléphone<input name="phone" value="${esc(c?.phone || '')}" placeholder="05 / 06 / 07…"></label>
+    <label class="field">Notes<textarea name="notes">${esc(c?.notes || '')}</textarea></label>`,
+    async data => {
+      await api(isNew ? '/customers' : `/customers/${c.id}`, { method: isNew ? 'POST' : 'PUT', body: JSON.stringify(data) });
+      toast(isNew ? 'Client ajouté.' : 'Client modifié.'); navigate('customers');
+    });
+}
+async function customerHistory(id) {
+  const h = await api(`/customers/${id}/history`);
+  openModal('Historique · ' + h.customer.name, `
+    <p><b>Total payé :</b> ${money(h.total_spent)}</p>
+    ${table(['N°', 'Produit', 'Montant', 'Statut', 'Date'], h.orders.map(o => `<tr><td>#${o.id}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${badge(o.status)}</td><td>${when(o.created_at)}</td></tr>`), 'Aucune commande.')}`, null);
+}
+
+// ---------- Commandes ----------
+const setStatus = (id, body) => api(`/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) });
+function orderActions(o) {
+  const b = [`<button class="secondary" data-print="${o.id}">Facture</button>`, `<button class="secondary" data-ticket="${o.id}">Ticket</button>`];
+  if (o.status === 'pending') b.push(`<button class="primary" data-paid="${o.id}">Valider</button>`, `<button class="danger" data-cancel="${o.id}">Annuler</button>`);
+  if (o.status === 'paid') b.push(`<button class="danger" data-refund="${o.id}" data-amount="${o.amount}">Rembourser</button>`);
+  return b.join(' ');
+}
+async function renderOrders(root) {
+  root.innerHTML = `<div class="panel">
+    <div class="section-toolbar">
+      <div class="filters">
+        <select id="fStatus"><option value="">Tous les statuts</option>${opt(meta.order_statuses, orderFilter.status, x => STATUS[x])}</select>
+        <input class="search-input" id="q" placeholder="Client, produit ou N°…" value="${esc(orderFilter.q)}">
+      </div>
+      <button class="primary" id="addOrder">＋ Nouvelle commande</button>
+    </div>
+    <div id="tableContent"></div></div>`;
+  const load = async () => {
+    const qs = new URLSearchParams(Object.entries(orderFilter).filter(([, v]) => v));
+    const list = await api('/orders' + (qs.toString() ? '?' + qs : ''));
+    $('#tableContent').innerHTML = table(['N°', 'Client', 'Produit', 'Montant', 'Paiement', 'Statut', 'Date', 'Actions'], list.map(o => `<tr>
+      <td>#${o.id}</td>
+      <td><b>${esc(o.customer)}</b><br>${muted(o.phone || '')}</td>
+      <td>${esc(o.product)}${o.discount ? '<br>' + muted('remise ' + money(o.discount)) : ''}</td>
+      <td><b>${money(o.amount)}</b></td>
+      <td>${esc(PAYMENTS[o.payment_method] || o.payment_method)}</td>
+      <td>${badge(o.status)}</td><td>${when(o.created_at)}</td>
+      <td class="actions">${orderActions(o)}</td></tr>`), 'Aucune commande.');
+    const act = async (fn, msg) => { try { await fn(); toast(msg); navigate('orders'); } catch (e) { toast(e.message); } };
+    $$('#tableContent [data-print]').forEach(b => b.onclick = () => printDoc(b.dataset.print, 'facture'));
+    $$('#tableContent [data-ticket]').forEach(b => b.onclick = () => printDoc(b.dataset.ticket, 'ticket'));
+    $$('#tableContent [data-paid]').forEach(b => b.onclick = () => act(() => setStatus(b.dataset.paid, { status: 'paid' }), 'Paiement validé.'));
+    $$('#tableContent [data-cancel]').forEach(b => b.onclick = () => { if (confirm('Annuler cette commande ? Le code repart en stock.')) act(() => setStatus(b.dataset.cancel, { status: 'cancelled' }), 'Commande annulée.'); });
+    $$('#tableContent [data-refund]').forEach(b => b.onclick = () => refundModal(b.dataset.refund, Number(b.dataset.amount)));
+  };
+  let timer;
+  $('#fStatus').onchange = e => { orderFilter.status = e.target.value; load(); };
+  $('#q').oninput = e => { orderFilter.q = e.target.value.trim(); clearTimeout(timer); timer = setTimeout(load, 250); };
+  $('#addOrder').onclick = orderModal;
+  await load();
+}
+function refundModal(id, amount) {
+  openModal('Rembourser la commande #' + id, `
+    <label class="field">Montant à rembourser (DA)<input name="refund_amount" type="number" min="0" max="${amount}" value="${amount}" required></label>
+    <label class="check"><input type="checkbox" name="release_code"> Remettre le code en stock</label>`,
+    async (data, form) => {
+      await setStatus(id, { status: 'refunded', refund_amount: data.refund_amount, release_code: form.querySelector('[name=release_code]').checked });
+      toast('Remboursement enregistré.'); navigate('orders');
+    });
+}
+async function orderModal() {
+  const [customers, products] = await Promise.all([api('/customers'), api('/products')]);
+  const active = products.filter(p => p.active);
+  openModal('Nouvelle commande', `
+    <label class="field">Client<select name="customer_id" required>${customers.map(c => `<option value="${c.id}">${esc(c.name)} ${esc(c.phone || '')}</option>`).join('')}</select></label>
+    <label class="field">Produit<select name="product_id" required>${active.map(p => `<option value="${p.id}" data-price="${p.price}">${esc(p.name)} · ${money(p.price)} (stock ${p.stock})</option>`).join('')}</select></label>
+    <div class="grid-2">
+      <label class="field">Remise (DA)<input name="discount" type="number" min="0" value="0"></label>
+      <label class="field">Paiement<select name="payment_method">${opt(meta.payment_methods, 'manual', x => PAYMENTS[x])}</select></label>
+    </div>
+    <label class="field">Statut<select name="status"><option value="pending">En attente</option><option value="paid">Payée</option></select></label>
+    <div class="total-line">Total : <b id="orderTotal">—</b></div>`,
+    async data => {
+      const r = await api('/orders', { method: 'POST', body: JSON.stringify(data) });
+      toast(`Commande #${r.id} créée. Code : ${r.access_code}`); navigate('orders');
+    },
+    form => {
+      const sel = form.querySelector('[name=product_id]'), disc = form.querySelector('[name=discount]'), out = form.querySelector('#orderTotal');
+      const update = () => { const price = Number(sel.selectedOptions[0]?.dataset.price || 0); out.textContent = money(Math.max(0, price - Number(disc.value || 0))); };
+      sel.onchange = update; disc.oninput = update; update();
+    });
+}
+async function printDoc(id, format) {
+  let d;
+  try { d = await api(`/orders/${id}/invoice?format=${format}`); } catch (e) { return toast(e.message); }
+  const s = d.shop, o = d.order;
+  const css = format === 'ticket'
+    ? '@page{size:80mm auto;margin:3mm}body{width:72mm;font:12px monospace;color:#000}h1{font-size:15px;text-align:center}p{margin:3px 0}hr{border:0;border-top:1px dashed #000}'
+    : '@page{size:A4;margin:16mm}body{font:14px Arial,sans-serif;color:#111}h1{font-size:22px}table{width:100%;border-collapse:collapse;margin-top:18px}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.total{font-size:18px;font-weight:bold}';
+  const pay = esc(PAYMENTS[o.payment_method] || o.payment_method);
+  const body = format === 'ticket'
+    ? `<h1>${esc(s.shop_name)}</h1><p style="text-align:center">${esc(s.shop_address)}<br>${esc(s.shop_phone)}</p><hr>
+       <p>Ticket ${esc(d.number)}<br>${esc(when(d.date))}</p><hr>
+       <p>${esc(o.product)}</p><p>Prix : ${money(o.list_price)}${o.discount ? '<br>Remise : -' + money(o.discount) : ''}</p>
+       <p><b>Total : ${money(o.amount)}</b></p><p>Paiement : ${pay}</p><hr>
+       <p style="text-align:center">${esc(s.invoice_footer)}</p>`
+    : `<h1>${esc(s.shop_name)}</h1><p>${esc(s.shop_address)}<br>${esc(s.shop_phone)} ${esc(s.shop_email)}</p>
+       <h2>Facture ${esc(d.number)}</h2><p>Date : ${esc(when(d.date))}<br>Client : ${esc(o.customer)} ${esc(o.phone || '')}</p>
+       <table><thead><tr><th>Produit</th><th>Prix</th><th>Remise</th><th>Montant</th></tr></thead>
+       <tbody><tr><td>${esc(o.product)}</td><td>${money(o.list_price)}</td><td>${money(o.discount)}</td><td>${money(o.amount)}</td></tr></tbody></table>
+       <p>Paiement : ${pay} · Statut : ${esc(STATUS[o.status] || o.status)}</p>
+       <p class="total">Total : ${money(o.amount)}</p><p>${esc(s.invoice_footer)}</p>`;
+  const w = window.open('', '_blank');
+  if (!w) return toast('Autorise les fenêtres pop-up pour imprimer.');
+  w.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${esc(d.number)}</title><style>${css}</style></head><body>${body}</body></html>`);
+  w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+}
+
+// ---------- Finances ----------
+async function renderFinance(root) {
+  const month = financeMonth || new Date().toISOString().slice(0, 7);
+  const [f, expenses, monthly] = await Promise.all([api('/finance?month=' + month), api('/expenses?month=' + month), api('/finance/monthly')]);
+  root.innerHTML = `
+  <div class="section-toolbar"><input type="month" id="month" class="search-input" value="${month}"><button class="primary" id="addExp">＋ Ajouter une dépense</button></div>
+  <div class="stats">
+    ${statCard('Ventes brutes', money(f.sales), `${f.sales_count} vente(s)`, '💰')}
+    ${statCard('Revenu net', money(f.net_revenue), `Remboursements : ${money(f.refunds)}`, '🧾')}
+    ${statCard('Coût des codes', money(f.cost_of_codes), 'Prix d’achat des ventes', '🏷')}
+    ${statCard('Bénéfice réel', money(f.profit), `Dépenses : ${money(f.expenses)}`, '📈')}
+  </div>
+  <div class="dashboard-grid">
+    <div class="panel"><div class="panel-head"><h2>Mouvements du mois</h2></div>
+      ${table(['Type', 'Date', 'Libellé', 'Montant'], f.movements.map(m => `<tr><td>${esc(KINDS[m.type] || m.type)}</td><td>${when(m.date)}</td><td>${esc(m.label)}</td><td class="${m.type === 'vente' ? 'pos' : 'neg'}">${money(m.amount)}</td></tr>`), 'Aucun mouvement ce mois-ci.')}
+    </div>
+    <div class="panel"><div class="panel-head"><h2>Dépenses</h2></div>
+      ${table(['Date', 'Libellé', 'Montant', ''], expenses.map(x => `<tr><td>${when(x.spent_at)}</td><td>${esc(x.label)}<br>${muted(x.category)}</td><td>${money(x.amount)}</td><td><button class="danger" data-delexp="${x.id}">Supprimer</button></td></tr>`), 'Aucune dépense.')}
+    </div>
+  </div>
+  <div class="panel" style="margin-top:18px"><div class="panel-head"><div><h2>Rapport sur 12 mois</h2></div></div>
+    ${table(['Mois', 'Ventes', 'Remboursements', 'Coût des codes', 'Dépenses', 'Bénéfice'], monthly.months.map(m => `<tr><td>${esc(m.month)}</td><td>${money(m.sales)}</td><td>${money(m.refunds)}</td><td>${money(m.cost_of_codes)}</td><td>${money(m.expenses)}</td><td><b>${money(m.profit)}</b></td></tr>`))}
+  </div>`;
+  $('#month').onchange = e => { financeMonth = e.target.value; navigate('finance'); };
+  $('#addExp').onclick = () => openModal('Ajouter une dépense', `
+    <label class="field">Libellé<input name="label" required placeholder="Ex. Abonnement serveur"></label>
+    <label class="field">Catégorie<input name="category" value="Autres"></label>
+    <div class="grid-2">
+      <label class="field">Montant (DA)<input name="amount" type="number" min="1" required></label>
+      <label class="field">Date<input name="spent_at" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+    </div>`,
+    async data => { await api('/expenses', { method: 'POST', body: JSON.stringify(data) }); toast('Dépense ajoutée.'); navigate('finance'); });
+  root.querySelectorAll('[data-delexp]').forEach(b => b.onclick = async () => {
+    if (!confirm('Supprimer cette dépense ?')) return;
+    try { await api('/expenses/' + b.dataset.delexp, { method: 'DELETE' }); toast('Dépense supprimée.'); navigate('finance'); }
+    catch (e) { toast(e.message); }
+  });
+}
+
+// ---------- Paramètres ----------
+async function downloadBackup() {
+  try {
+    const res = await fetch('/api/backup', { headers: { authorization: 'Bearer ' + token } });
+    if (!res.ok) throw new Error('Sauvegarde impossible.');
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a');
+    a.href = url; a.download = `streamcards-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click(); URL.revokeObjectURL(url);
+  } catch (e) { toast(e.message); }
+}
+async function renderSettings(root) {
+  const [s, audit] = await Promise.all([api('/settings'), api('/audit?limit=50')]);
+  root.innerHTML = `
+  <div class="dashboard-grid">
+    <div class="panel">
+      <div class="panel-head"><div><h2>Boutique</h2><p>Apparaît sur les factures et tickets</p></div></div>
+      <form id="shopForm">
+        <label class="field">Nom de la boutique<input name="shop_name" required value="${esc(s.shop_name)}"></label>
+        <label class="field">Adresse<textarea name="shop_address">${esc(s.shop_address)}</textarea></label>
+        <div class="grid-2">
+          <label class="field">Téléphone<input name="shop_phone" value="${esc(s.shop_phone)}"></label>
+          <label class="field">Email<input name="shop_email" type="email" value="${esc(s.shop_email)}"></label>
+        </div>
+        <label class="field">Devise<input name="currency" value="${esc(s.currency)}"></label>
+        <label class="field">Pied de facture<input name="invoice_footer" value="${esc(s.invoice_footer)}"></label>
+        <button class="primary" type="submit">Enregistrer</button>
+      </form>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div><h2>Sécurité</h2><p>Mot de passe : 12 caractères minimum. Tu seras déconnecté après le changement.</p></div></div>
+      <form id="credForm">
+        <label class="field">Mot de passe actuel<input name="current_password" type="password" required autocomplete="current-password"></label>
+        <label class="field">Nouvel email (facultatif)<input name="new_email" type="email"></label>
+        <label class="field">Nouveau mot de passe (facultatif)<input name="new_password" type="password" minlength="12" autocomplete="new-password"></label>
+        <button class="primary" type="submit">Mettre à jour</button>
+      </form>
+      <div class="panel-head" style="margin-top:22px"><div><h2>Sauvegarde</h2><p>Télécharge toutes les données au format JSON</p></div></div>
+      <button class="secondary" id="backup">Télécharger la sauvegarde</button>
+    </div>
+  </div>
+  <div class="panel" style="margin-top:18px"><div class="panel-head"><div><h2>Journal des opérations</h2><p>50 dernières actions</p></div></div>
+    ${table(['Date', 'Utilisateur', 'Action', 'Détail'], audit.map(a => `<tr><td>${when(a.created_at)}</td><td>${esc(a.user_email)}</td><td>${esc(a.action)}</td><td>${esc(a.detail)}</td></tr>`), 'Aucune opération enregistrée.')}
+  </div>`;
+  $('#shopForm').onsubmit = async e => {
+    e.preventDefault();
+    try { await api('/settings', { method: 'PUT', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) }); toast('Paramètres enregistrés.'); }
+    catch (err) { toast(err.message); }
+  };
+  $('#credForm').onsubmit = async e => {
+    e.preventDefault();
+    try { const r = await api('/auth/credentials', { method: 'POST', body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) }); toast(r.message); logout(); }
+    catch (err) { toast(err.message); }
+  };
+  $('#backup').onclick = downloadBackup;
+}
+
+// ---------- Démarrage ----------
+(async () => {
+  if (!token) return showLogin();
+  try { const me = await api('/auth/me'); await loadMeta(); showApp(me.user.email); }
+  catch { logout(); }
+})();
