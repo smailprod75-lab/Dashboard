@@ -379,15 +379,44 @@ async function orderModal() {
       sel.onchange = update; disc.oninput = update; update();
     });
 }
+const DOC_CSS = `
+#docView{display:none;position:fixed;inset:0;z-index:60;background:rgba(2,6,17,.85);overflow:auto;padding:24px;color:#111;font-family:Arial,sans-serif;text-align:left}
+#docView.show{display:block}
+#docView .doc-toolbar{display:flex;gap:10px;justify-content:flex-end;max-width:800px;margin:0 auto 14px}
+#docView .doc-sheet{background:#fff;color:#111;margin:0 auto;padding:28px;border-radius:8px;box-shadow:0 20px 60px #0008}
+#docView.facture .doc-sheet{max-width:794px;font-size:14px}
+#docView.ticket .doc-sheet{max-width:302px;font:12px monospace}
+#docView h1{font-size:22px;margin:0 0 6px}
+#docView.ticket h1{font-size:15px;text-align:center}
+#docView h2{font-size:18px;margin:14px 0 8px}
+#docView p{margin:4px 0}
+#docView table{width:100%;border-collapse:collapse;margin-top:18px}
+#docView td,#docView th{padding:8px;border-bottom:1px solid #ddd;text-align:left}
+#docView hr{border:0;border-top:1px dashed #000;margin:8px 0}
+#docView .total{font-size:18px;font-weight:bold}
+@page invoice{size:A4;margin:16mm}
+@page ticket{size:80mm auto;margin:3mm}
+#docView.facture{page:invoice}
+#docView.ticket{page:ticket}
+@media print{
+  body > *:not(#docView){display:none!important}
+  #docView{position:static;background:none;padding:0;display:block!important}
+  #docView .doc-toolbar{display:none}
+  #docView .doc-sheet{box-shadow:none;margin:0;padding:0;max-width:none;border-radius:0}
+}`;
+function ensureDocStyles() {
+  if (document.getElementById('docStyles')) return;
+  const st = document.createElement('style');
+  st.id = 'docStyles'; st.textContent = DOC_CSS;
+  document.head.appendChild(st);
+}
 async function printDoc(id, format) {
   let d;
   try { d = await api(`/orders/${id}/invoice?format=${format}`); } catch (e) { return toast(e.message); }
+  ensureDocStyles();
   const s = d.shop, o = d.order;
-  const css = format === 'ticket'
-    ? '@page{size:80mm auto;margin:3mm}body{width:72mm;font:12px monospace;color:#000}h1{font-size:15px;text-align:center}p{margin:3px 0}hr{border:0;border-top:1px dashed #000}'
-    : '@page{size:A4;margin:16mm}body{font:14px Arial,sans-serif;color:#111}h1{font-size:22px}table{width:100%;border-collapse:collapse;margin-top:18px}td,th{padding:8px;border-bottom:1px solid #ddd;text-align:left}.total{font-size:18px;font-weight:bold}';
   const pay = esc(PAYMENTS[o.payment_method] || o.payment_method);
-  const body = format === 'ticket'
+  const sheet = format === 'ticket'
     ? `<h1>${esc(s.shop_name)}</h1><p style="text-align:center">${esc(s.shop_address)}<br>${esc(s.shop_phone)}</p><hr>
        <p>Ticket ${esc(d.number)}<br>${esc(when(d.date))}</p><hr>
        <p>${esc(o.product)}</p><p>Prix : ${money(o.list_price)}${o.discount ? '<br>Remise : -' + money(o.discount) : ''}</p>
@@ -399,10 +428,17 @@ async function printDoc(id, format) {
        <tbody><tr><td>${esc(o.product)}</td><td>${money(o.list_price)}</td><td>${money(o.discount)}</td><td>${money(o.amount)}</td></tr></tbody></table>
        <p>Paiement : ${pay} · Statut : ${esc(STATUS[o.status] || o.status)}</p>
        <p class="total">Total : ${money(o.amount)}</p><p>${esc(s.invoice_footer)}</p>`;
-  const w = window.open('', '_blank');
-  if (!w) return toast('Autorise les fenêtres pop-up pour imprimer.');
-  w.document.write(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>${esc(d.number)}</title><style>${css}</style></head><body>${body}</body></html>`);
-  w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+  let view = $('#docView');
+  if (!view) {
+    view = document.createElement('div');
+    view.id = 'docView';
+    document.body.appendChild(view);
+    view.addEventListener('click', e => { if (e.target === view) view.classList.remove('show'); });
+  }
+  view.className = format === 'ticket' ? 'ticket show' : 'facture show';
+  view.innerHTML = `<div class="doc-toolbar"><button class="primary" id="docPrint">Imprimer</button><button class="secondary" id="docClose">Fermer</button></div><div class="doc-sheet">${sheet}</div>`;
+  $('#docPrint').onclick = () => window.print();
+  $('#docClose').onclick = () => view.classList.remove('show');
 }
 
 // ---------- Finances ----------
