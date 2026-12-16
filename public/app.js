@@ -61,6 +61,15 @@ $('#loginForm').addEventListener('submit', async e => {
 $('#logout').addEventListener('click', logout);
 $('#nav').addEventListener('click', e => { const b = e.target.closest('[data-page]'); if (b) navigate(b.dataset.page); });
 
+// ---------- Fermeture des fenêtres ----------
+const modalEl = $('#modal');
+$('#modalX').addEventListener('click', () => modalEl.close());
+$('#modalCancel').addEventListener('click', () => modalEl.close());
+modalEl.addEventListener('click', e => {
+  const r = modalEl.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) modalEl.close();
+});
+
 // ---------- Navigation et modales ----------
 const TITLES = {
   dashboard: ['Tableau de bord', 'Bonjour, Admin 👋', 'Voici un aperçu de ton activité.'],
