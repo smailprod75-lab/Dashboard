@@ -239,9 +239,9 @@ async function codes(request, env, user, url) {
     const rows = await env.DB.prepare(`SELECT * FROM (
         SELECT c.id, c.product_id, p.name AS product,
           CASE WHEN c.status='available' AND c.expires_at IS NOT NULL AND c.expires_at < date('now') THEN 'expired' ELSE c.status END AS status,
-          c.expires_at, c.sold_at, c.order_id, cu.name AS customer, c.created_at
+          c.expires_at, c.sold_at, o.id AS order_id, cu.name AS customer, c.created_at
         FROM access_codes c JOIN products p ON p.id=c.product_id
-        LEFT JOIN orders o ON o.id=c.order_id LEFT JOIN customers cu ON cu.id=o.customer_id
+        LEFT JOIN orders o ON o.code_id=c.id AND o.status<>'cancelled' LEFT JOIN customers cu ON cu.id=o.customer_id
       ) WHERE (? IS NULL OR status=?) AND (? IS NULL OR product_id=?) ORDER BY id DESC LIMIT 500`).bind(status, status, productId, productId).all();
     return json(rows.results);
   }
