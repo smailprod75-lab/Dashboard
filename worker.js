@@ -1,4 +1,4 @@
-﻿const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const fail = (message, status = 400) => json({ error: message }, status);
 const now = () => new Date().toISOString();
 
@@ -75,7 +75,21 @@ async function handleApi(request, env) {
     return json({id:r.meta.last_row_id,message:'Produit ajouté.'},201);
   }
   const productMatch=path.match(/^\/api\/products\/(\d+)$/);
-  if(productMatch && request.method==='DELETE') { await env.DB.prepare('DELETE FROM products WHERE id=?').bind(productMatch[1]).run(); return json({message:'Produit supprimé.'}); }
+  if(productMatch && request.method==='PUT') {
+    const b=await body(request), name=String(b.name||'').trim(), category=String(b.category||'Autres').trim(), duration=String(b.duration||'1 mois').trim(), price=asInt(b.price);
+    if(!name || price===null) return fail('Nom et prix valide requis.');
+    const existing=await env.DB.prepare('SELECT id FROM products WHERE id=?').bind(productMatch[1]).first();
+    if(!existing) return fail('Produit introuvable.',404);
+    await env.DB.prepare('UPDATE products SET name=?,category=?,duration=?,price=?,description=?,active=? WHERE id=?').bind(name,category||'Autres',duration||'1 mois',price,String(b.description||''),b.active===false?0:1,productMatch[1]).run();
+    return json({message:'Produit modifié.'});
+  }
+  if(productMatch && request.method==='DELETE') {
+    const used=await env.DB.prepare('SELECT (SELECT COUNT(*) FROM access_codes WHERE product_id=?) + (SELECT COUNT(*) FROM orders WHERE product_id=?) AS total').bind(productMatch[1],productMatch[1]).first();
+    if(used?.total) return fail('Ce produit possède déjà des codes ou des commandes. Désactive-le au lieu de le supprimer.',409);
+    const result=await env.DB.prepare('DELETE FROM products WHERE id=?').bind(productMatch[1]).run();
+    if(!result.meta.changes) return fail('Produit introuvable.',404);
+    return json({message:'Produit supprimé.'});
+  }
   if(path==='/api/codes' && request.method==='GET') return json((await env.DB.prepare('SELECT c.id,c.product_id,c.status,c.created_at,p.name product FROM access_codes c JOIN products p ON p.id=c.product_id ORDER BY c.id DESC LIMIT 300').all()).results);
   if(path==='/api/codes' && request.method==='POST') {
     const b=await body(request), productId=asInt(b.product_id), codes=Array.isArray(b.codes)?b.codes:String(b.codes||'').split(/\r?\n/);
