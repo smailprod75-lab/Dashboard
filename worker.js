@@ -1,41 +1,52 @@
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const fail = (message, status = 400) => json({ error: message }, status);
-const now = () => new Date().toISOString();
 
-function b64url(bytes) { return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_'); }
-function unb64url(s) { return Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')), c => c.charCodeAt(0)); }
+const CATEGORIES = ['Netflix', 'IPTV', 'Disney+', 'Spotify', 'YouTube Premium', 'Autres'];
+const DURATIONS = ['1 mois', '3 mois', '6 mois', '12 mois'];
+const ORDER_STATUSES = ['pending', 'paid', 'cancelled', 'refunded'];
+const ORDER_TRANSITIONS = { pending: ['paid', 'cancelled'], paid: ['refunded'], cancelled: [], refunded: [] };
+const PAYMENT_METHODS = ['manual', 'baridimob', 'virement', 'autre'];
+const SETTINGS_DEFAULTS = { shop_name: 'StreamCards', shop_address: '', shop_phone: '', shop_email: '', currency: 'DA', invoice_footer: 'Merci de votre confiance.' };
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MONTH_RE = /^\d{4}-\d{2}$/;
+const ORDER_SELECT = 'SELECT o.*, c.name customer, c.phone, p.name product, p.price list_price, ac.code access_code FROM orders o JOIN customers c ON c.id=o.customer_id JOIN products p ON p.id=o.product_id LEFT JOIN access_codes ac ON ac.id=o.code_id';
+
+function b64url(bytes) { return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_'); }
+function unb64url(s) { return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)); }
 async function hashPassword(password, salt = crypto.getRandomValues(new Uint8Array(16))) {
   const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name:'PBKDF2', salt, iterations:100000, hash:'SHA-256' }, key, 256);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, key, 256);
   return `${b64url(salt)}.${b64url(bits)}`;
 }
 async function verifyPassword(password, stored) {
   const [s, expected] = stored.split('.');
   const actual = (await hashPassword(password, unb64url(s))).split('.')[1];
   if (actual.length !== expected.length) return false;
-  let diff = 0; for (let i=0;i<actual.length;i++) diff |= actual.charCodeAt(i)^expected.charCodeAt(i);
+  let diff = 0; for (let i = 0; i < actual.length; i++) diff |= actual.charCodeAt(i) ^ expected.charCodeAt(i);
   return diff === 0;
 }
 async function sign(payload, secret) {
-  const head = b64url(new TextEncoder().encode(JSON.stringify({alg:'HS256',typ:'JWT'})));
-  const body = b64url(new TextEncoder().encode(JSON.stringify(payload)));
-  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), {name:'HMAC',hash:'SHA-256'}, false, ['sign']);
-  const sig = b64url(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(`${head}.${body}`)));
-  return `${head}.${body}.${sig}`;
+  const head = b64url(new TextEncoder().encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
+  const data = b64url(new TextEncoder().encode(JSON.stringify(payload)));
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = b64url(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${head}.${data}`)));
+  return `${head}.${data}.${sig}`;
 }
 async function authenticate(request, env) {
-  const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i,'');
+  const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
   if (!token || !env.JWT_SECRET) return null;
   const parts = token.split('.'); if (parts.length !== 3) return null;
-  const key = await crypto.subtle.importKey('raw',new TextEncoder().encode(env.JWT_SECRET),{name:'HMAC',hash:'SHA-256'},false,['verify']);
-  const valid = await crypto.subtle.verify('HMAC',key,unb64url(parts[2]),new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.JWT_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const valid = await crypto.subtle.verify('HMAC', key, unb64url(parts[2]), new TextEncoder().encode(`${parts[0]}.${parts[1]}`));
   if (!valid) return null;
-  try { const p=JSON.parse(new TextDecoder().decode(unb64url(parts[1]))); if(p.exp < Date.now()/1000) return null; return p; } catch { return null; }
+  try { const p = JSON.parse(new TextDecoder().decode(unb64url(parts[1]))); if (p.exp < Date.now() / 1000) return null; return p; } catch { return null; }
 }
 const body = async req => { try { return await req.json(); } catch { return {}; } };
-const asInt = v => Number.isInteger(Number(v)) && Number(v)>=0 ? Number(v) : null;
+const asInt = v => (v === null || v === undefined || v === '') ? null : (Number.isInteger(Number(v)) && Number(v) >= 0 ? Number(v) : null);
+const nowSec = () => Math.floor(Date.now() / 1000);
+const isFalse = v => v === false || v === 0 || v === 'false';
 
-const WINDOWS = { day: 30, week: 12, month: 12 };
 function bucketKey(d, period) {
   const day = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
   if (period === 'month') return day.toISOString().slice(0, 7);
@@ -43,7 +54,7 @@ function bucketKey(d, period) {
   return day.toISOString().slice(0, 10);
 }
 function bucketLabels(period) {
-  const t = new Date(), n = WINDOWS[period] || 30, out = [];
+  const t = new Date(), n = { day: 30, week: 12, month: 12 }[period] || 30, out = [];
   for (let i = n - 1; i >= 0; i--) {
     const d = period === 'month'
       ? new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() - i, 1))
@@ -52,123 +63,459 @@ function bucketLabels(period) {
   }
   return [...new Set(out)];
 }
+const monthParam = url => MONTH_RE.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : null;
 
-async function handleApi(request, env) {
-  const url = new URL(request.url), path = url.pathname;
-  if (path === '/api/health') return json({ ok:true, app:env.APP_NAME || 'StreamCards' });
+async function audit(env, user, action, detail = '') {
+  await env.DB.prepare('INSERT INTO audit_log(user_email,action,detail) VALUES(?,?,?)').bind(user?.email || 'système', action, String(detail).slice(0, 500)).run();
+}
 
-  if (path === '/api/auth/login' && request.method === 'POST') {
-    if (!env.ADMIN_EMAIL || !env.ADMIN_PASSWORD || !env.JWT_SECRET) return fail('Configure ADMIN_EMAIL, ADMIN_PASSWORD et JWT_SECRET dans Cloudflare Worker Secrets.', 503);
-    const input = await body(request); const email = String(input.email||'').trim().toLowerCase(); const password = String(input.password||'');
-    if (email !== env.ADMIN_EMAIL.trim().toLowerCase() || password !== env.ADMIN_PASSWORD) return fail('Identifiants incorrects.',401);
-    let user = await env.DB.prepare('SELECT id,email,role,password_hash FROM users WHERE email=?').bind(email).first();
-    if (!user) {
-      const hashed = await hashPassword(password);
-      const result = await env.DB.prepare('INSERT INTO users(email,password_hash,role) VALUES(?,?,?)').bind(email,hashed,'admin').run();
-      user = {id:result.meta.last_row_id,email,role:'admin'};
-    } else if (!(await verifyPassword(password,user.password_hash))) return fail('Identifiants incorrects.',401);
-    const token = await sign({sub:user.id,email:user.email,role:user.role,exp:Math.floor(Date.now()/1000)+86400},env.JWT_SECRET);
-    return json({token,user:{id:user.id,email:user.email,role:user.role}});
-  }
-
-  const user = await authenticate(request,env);
-  if (!user) return fail('Session expirée ou non autorisée. Connecte-toi.',401);
-  if (path === '/api/dashboard' && request.method === 'GET') {
-    const period = ['day', 'week', 'month'].includes(url.searchParams.get('period')) ? url.searchParams.get('period') : 'day';
-    const [paid, customers, pending, stock, recent, products, top] = await Promise.all([
-      env.DB.prepare("SELECT o.amount, o.created_at, COALESCE(p.purchase_price,0) cost FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid'").all(),
-      env.DB.prepare('SELECT COUNT(*) count FROM customers').first(),
-      env.DB.prepare("SELECT COUNT(*) count FROM orders WHERE status='pending'").first(),
-      env.DB.prepare("SELECT COUNT(*) count FROM access_codes WHERE status='available'").first(),
-      env.DB.prepare('SELECT o.id,o.amount,o.status,o.created_at,c.name customer,p.name product FROM orders o JOIN customers c ON c.id=o.customer_id JOIN products p ON p.id=o.product_id ORDER BY o.id DESC LIMIT 8').all(),
-      env.DB.prepare("SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available') stock FROM products p ORDER BY p.id DESC LIMIT 6").all(),
-      env.DB.prepare("SELECT p.name, COUNT(o.id) count, COALESCE(SUM(o.amount),0) revenue FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' GROUP BY p.id ORDER BY count DESC, revenue DESC LIMIT 5").all()
-    ]);
-    const labels = bucketLabels(period);
-    const series = Object.fromEntries(labels.map(k => [k, { revenue: 0, count: 0, profit: 0 }]));
-    const todayKey = bucketKey(new Date(), 'day');
-    let totalRevenue = 0, totalProfit = 0;
-    const today = { count: 0, revenue: 0 };
-    for (const o of paid.results) {
-      const amount = Number(o.amount) || 0, profit = amount - (Number(o.cost) || 0);
-      const d = new Date(o.created_at.replace(' ', 'T') + 'Z');
-      totalRevenue += amount;
-      totalProfit += profit;
-      if (bucketKey(d, 'day') === todayKey) { today.count++; today.revenue += amount; }
-      const key = bucketKey(d, period);
-      if (series[key]) { series[key].revenue += amount; series[key].count++; series[key].profit += profit; }
+// ---------- Authentification ----------
+async function isLocked(env, email) {
+  const r = await env.DB.prepare('SELECT locked_until FROM login_attempts WHERE email=?').bind(email).first();
+  return !!(r && r.locked_until > nowSec());
+}
+async function registerFailure(env, email) {
+  const r = await env.DB.prepare('SELECT failures FROM login_attempts WHERE email=?').bind(email).first();
+  const failures = (r?.failures || 0) + 1;
+  const lock = failures >= 5 ? nowSec() + 900 : 0;
+  await env.DB.prepare('INSERT INTO login_attempts(email,failures,locked_until) VALUES(?,?,?) ON CONFLICT(email) DO UPDATE SET failures=excluded.failures, locked_until=excluded.locked_until').bind(email, lock ? 0 : failures, lock).run();
+}
+async function login(request, env) {
+  if (!env.JWT_SECRET) return fail('JWT_SECRET manquant dans les secrets Cloudflare.', 503);
+  const input = await body(request);
+  const email = String(input.email || '').trim().toLowerCase();
+  const password = String(input.password || '');
+  if (await isLocked(env, email)) return fail('Trop de tentatives. Réessaie dans 15 minutes.', 429);
+  const count = (await env.DB.prepare('SELECT COUNT(*) c FROM users').first()).c;
+  let user = await env.DB.prepare('SELECT id,email,role,password_hash FROM users WHERE email=?').bind(email).first();
+  if (!user) {
+    // Création du premier compte uniquement, à partir des secrets, quand la table est vide
+    const bootstrap = count === 0 && env.ADMIN_EMAIL && env.ADMIN_PASSWORD;
+    if (!bootstrap || email !== env.ADMIN_EMAIL.trim().toLowerCase() || password !== env.ADMIN_PASSWORD) {
+      await registerFailure(env, email); return fail('Identifiants incorrects.', 401);
     }
+    const r = await env.DB.prepare('INSERT INTO users(email,password_hash,role) VALUES(?,?,?)').bind(email, await hashPassword(password), 'admin').run();
+    user = { id: r.meta.last_row_id, email, role: 'admin' };
+  } else if (!(await verifyPassword(password, user.password_hash))) {
+    await registerFailure(env, email); return fail('Identifiants incorrects.', 401);
+  }
+  await env.DB.prepare('DELETE FROM login_attempts WHERE email=?').bind(email).run();
+  const token = await sign({ sub: user.id, email: user.email, role: user.role, exp: nowSec() + 86400 }, env.JWT_SECRET);
+  await audit(env, user, 'connexion', 'succès');
+  return json({ token, user: { id: user.id, email: user.email, role: user.role } });
+}
+async function changeCredentials(request, env, user) {
+  const b = await body(request);
+  const current = String(b.current_password || ''), newEmail = String(b.new_email || '').trim().toLowerCase(), newPassword = String(b.new_password || '');
+  const row = await env.DB.prepare('SELECT id,email,password_hash FROM users WHERE id=?').bind(user.sub).first();
+  if (!row || !(await verifyPassword(current, row.password_hash))) return fail('Mot de passe actuel incorrect.', 401);
+  if (newEmail && !EMAIL_RE.test(newEmail)) return fail('Email invalide.');
+  if (newPassword && newPassword.length < 12) return fail('Le nouveau mot de passe doit contenir au moins 12 caractères.');
+  const email = newEmail || row.email;
+  const hash = newPassword ? await hashPassword(newPassword) : row.password_hash;
+  await env.DB.prepare('UPDATE users SET email=?,password_hash=? WHERE id=?').bind(email, hash, row.id).run();
+  await audit(env, user, 'compte.modifié', 'identifiants administrateur');
+  return json({ message: 'Identifiants mis à jour. Reconnecte-toi.' });
+}
+
+// ---------- Tableau de bord ----------
+async function dashboard(url, env) {
+  const period = ['day', 'week', 'month'].includes(url.searchParams.get('period')) ? url.searchParams.get('period') : 'day';
+  const [paid, customers, pending, stock, recent, products, top] = await Promise.all([
+    env.DB.prepare("SELECT o.amount, o.created_at, COALESCE(p.purchase_price,0) cost FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid'").all(),
+    env.DB.prepare('SELECT COUNT(*) count FROM customers').first(),
+    env.DB.prepare("SELECT COUNT(*) count FROM orders WHERE status='pending'").first(),
+    env.DB.prepare("SELECT COUNT(*) count FROM access_codes WHERE status='available'").first(),
+    env.DB.prepare('SELECT o.id,o.amount,o.status,o.created_at,c.name customer,p.name product FROM orders o JOIN customers c ON c.id=o.customer_id JOIN products p ON p.id=o.product_id ORDER BY o.id DESC LIMIT 8').all(),
+    env.DB.prepare("SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available') stock FROM products p ORDER BY p.id DESC LIMIT 6").all(),
+    env.DB.prepare("SELECT p.name, COUNT(o.id) count, COALESCE(SUM(o.amount),0) revenue FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' GROUP BY p.id ORDER BY count DESC, revenue DESC LIMIT 5").all()
+  ]);
+  const labels = bucketLabels(period);
+  const series = Object.fromEntries(labels.map(k => [k, { revenue: 0, count: 0, profit: 0 }]));
+  const todayKey = bucketKey(new Date(), 'day');
+  let totalRevenue = 0, totalProfit = 0;
+  const today = { count: 0, revenue: 0 };
+  for (const o of paid.results) {
+    const amount = Number(o.amount) || 0, profit = amount - (Number(o.cost) || 0);
+    const d = new Date(o.created_at.replace(' ', 'T') + 'Z');
+    totalRevenue += amount; totalProfit += profit;
+    if (bucketKey(d, 'day') === todayKey) { today.count++; today.revenue += amount; }
+    const key = bucketKey(d, period);
+    if (series[key]) { series[key].revenue += amount; series[key].count++; series[key].profit += profit; }
+  }
+  return json({
+    today, customers: customers.count, pending: pending.count, stock: stock.count,
+    totalRevenue, totalProfit, totalSales: paid.results.length,
+    recent: recent.results, products: products.results, top: top.results,
+    chart: { period, labels, revenue: labels.map(k => series[k].revenue), count: labels.map(k => series[k].count), profit: labels.map(k => series[k].profit) }
+  });
+}
+
+// ---------- Produits ----------
+function productInput(b) {
+  const name = String(b.name || '').trim();
+  const category = String(b.category || '').trim();
+  const duration = String(b.duration || '').trim();
+  const price = asInt(b.price);
+  const purchase = (b.purchase_price === undefined || b.purchase_price === '') ? 0 : asInt(b.purchase_price);
+  if (!name) return { error: 'Le nom du produit est obligatoire.' };
+  if (!CATEGORIES.includes(category)) return { error: 'Catégorie invalide.' };
+  if (!DURATIONS.includes(duration)) return { error: 'Durée invalide : choisis 1, 3, 6 ou 12 mois.' };
+  if (price === null) return { error: 'Prix de vente invalide.' };
+  if (purchase === null) return { error: "Prix d'achat invalide." };
+  if (purchase > price) return { error: "Le prix d'achat ne peut pas dépasser le prix de vente." };
+  return { value: { name, category, duration, price, purchase_price: purchase, description: String(b.description || '').trim().slice(0, 500), active: isFalse(b.active) ? 0 : 1 } };
+}
+async function products(request, env, user, url) {
+  const m = request.method, path = url.pathname;
+  const id = path.match(/^\/api\/products\/(\d+)$/), toggle = path.match(/^\/api\/products\/(\d+)\/active$/);
+  if (path === '/api/products' && m === 'GET') {
+    const rows = await env.DB.prepare(`SELECT p.*,
+      (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available' AND (c.expires_at IS NULL OR c.expires_at >= date('now'))) stock,
+      (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='sold') sold
+      FROM products p ORDER BY p.id DESC`).all();
+    return json(rows.results);
+  }
+  if (path === '/api/products' && m === 'POST') {
+    const parsed = productInput(await body(request));
+    if (parsed.error) return fail(parsed.error);
+    const v = parsed.value;
+    const r = await env.DB.prepare('INSERT INTO products(name,category,duration,price,purchase_price,description,active) VALUES(?,?,?,?,?,?,?)').bind(v.name, v.category, v.duration, v.price, v.purchase_price, v.description, v.active).run();
+    await audit(env, user, 'produit.ajouté', v.name);
+    return json({ id: r.meta.last_row_id, message: 'Produit ajouté.' }, 201);
+  }
+  if (id && m === 'PUT') {
+    const parsed = productInput(await body(request));
+    if (parsed.error) return fail(parsed.error);
+    const v = parsed.value;
+    const exists = await env.DB.prepare('SELECT id FROM products WHERE id=?').bind(id[1]).first();
+    if (!exists) return fail('Produit introuvable.', 404);
+    await env.DB.prepare('UPDATE products SET name=?,category=?,duration=?,price=?,purchase_price=?,description=?,active=? WHERE id=?').bind(v.name, v.category, v.duration, v.price, v.purchase_price, v.description, v.active, id[1]).run();
+    await audit(env, user, 'produit.modifié', v.name);
+    return json({ message: 'Produit modifié.' });
+  }
+  if (toggle && m === 'PATCH') {
+    const active = isFalse((await body(request)).active) ? 0 : 1;
+    const r = await env.DB.prepare('UPDATE products SET active=? WHERE id=?').bind(active, toggle[1]).run();
+    if (!r.meta.changes) return fail('Produit introuvable.', 404);
+    await audit(env, user, active ? 'produit.activé' : 'produit.désactivé', toggle[1]);
+    return json({ message: active ? 'Produit activé.' : 'Produit désactivé.' });
+  }
+  if (id && m === 'DELETE') {
+    const used = await env.DB.prepare('SELECT (SELECT COUNT(*) FROM access_codes WHERE product_id=?) + (SELECT COUNT(*) FROM orders WHERE product_id=?) AS total').bind(id[1], id[1]).first();
+    if (used.total) return fail('Ce produit a déjà des codes ou des commandes. Désactive-le au lieu de le supprimer.', 409);
+    const r = await env.DB.prepare('DELETE FROM products WHERE id=?').bind(id[1]).run();
+    if (!r.meta.changes) return fail('Produit introuvable.', 404);
+    await audit(env, user, 'produit.supprimé', id[1]);
+    return json({ message: 'Produit supprimé.' });
+  }
+  return fail('Route inconnue.', 404);
+}
+
+// ---------- Codes et stock ----------
+async function codes(request, env, user, url) {
+  const m = request.method, path = url.pathname, id = path.match(/^\/api\/codes\/(\d+)$/);
+  if (path === '/api/codes/summary' && m === 'GET') {
+    const s = await env.DB.prepare(`SELECT
+      SUM(CASE WHEN status='available' AND (expires_at IS NULL OR expires_at >= date('now')) THEN 1 ELSE 0 END) available,
+      SUM(CASE WHEN status='sold' THEN 1 ELSE 0 END) sold,
+      SUM(CASE WHEN status='available' AND expires_at < date('now') THEN 1 ELSE 0 END) expired
+      FROM access_codes`).first();
+    return json({ available: s.available || 0, sold: s.sold || 0, expired: s.expired || 0 });
+  }
+  if (path === '/api/codes' && m === 'GET') {
+    const status = url.searchParams.get('status') || null, productId = asInt(url.searchParams.get('product_id'));
+    const rows = await env.DB.prepare(`SELECT * FROM (
+        SELECT c.id, c.product_id, p.name AS product,
+          CASE WHEN c.status='available' AND c.expires_at IS NOT NULL AND c.expires_at < date('now') THEN 'expired' ELSE c.status END AS status,
+          c.expires_at, c.sold_at, c.order_id, cu.name AS customer, c.created_at
+        FROM access_codes c JOIN products p ON p.id=c.product_id
+        LEFT JOIN orders o ON o.id=c.order_id LEFT JOIN customers cu ON cu.id=o.customer_id
+      ) WHERE (? IS NULL OR status=?) AND (? IS NULL OR product_id=?) ORDER BY id DESC LIMIT 500`).bind(status, status, productId, productId).all();
+    return json(rows.results);
+  }
+  if (path === '/api/codes' && m === 'POST') {
+    const b = await body(request), productId = asInt(b.product_id);
+    const expires = b.expires_at ? String(b.expires_at).trim() : null;
+    if (expires && !DATE_RE.test(expires)) return fail("Date d'expiration invalide (format AAAA-MM-JJ).");
+    const list = Array.isArray(b.codes) ? b.codes : String(b.codes || '').split(/\r?\n/);
+    const clean = [...new Set(list.map(x => String(x).trim()).filter(Boolean))];
+    if (!productId || !clean.length) return fail('Sélectionne un produit et saisis au moins un code.');
+    if (clean.length > 5000) return fail('Maximum 5000 codes par import.');
+    const product = await env.DB.prepare('SELECT id FROM products WHERE id=?').bind(productId).first();
+    if (!product) return fail('Produit introuvable.', 404);
+    let added = 0;
+    for (let i = 0; i < clean.length; i += 100) {
+      const stmts = clean.slice(i, i + 100).map(code => env.DB.prepare('INSERT OR IGNORE INTO access_codes(product_id,code,expires_at) VALUES(?,?,?)').bind(productId, code, expires));
+      const res = await env.DB.batch(stmts);
+      added += res.reduce((n, r) => n + (r.meta.changes || 0), 0);
+    }
+    await audit(env, user, 'codes.importés', `${added} code(s), produit #${productId}`);
+    return json({ added, duplicates: clean.length - added, message: `${added} code(s) ajouté(s), ${clean.length - added} doublon(s) ignoré(s).` }, 201);
+  }
+  if (id && m === 'DELETE') {
+    const r = await env.DB.prepare("DELETE FROM access_codes WHERE id=? AND status='available'").bind(id[1]).run();
+    if (!r.meta.changes) return fail('Code introuvable ou déjà vendu.', 409);
+    await audit(env, user, 'code.supprimé', id[1]);
+    return json({ message: 'Code supprimé.' });
+  }
+  return fail('Route inconnue.', 404);
+}
+
+// ---------- Clients ----------
+function customerInput(b) {
+  const name = String(b.name || '').trim();
+  if (!name) return { error: 'Le nom du client est obligatoire.' };
+  const email = String(b.email || '').trim();
+  if (email && !EMAIL_RE.test(email)) return { error: 'Email invalide.' };
+  return { value: { name, email, phone: String(b.phone || '').replace(/\s+/g, ' ').trim(), notes: String(b.notes || '').slice(0, 1000) } };
+}
+async function customers(request, env, user, url) {
+  const m = request.method, path = url.pathname, id = path.match(/^\/api\/customers\/(\d+)$/), hist = path.match(/^\/api\/customers\/(\d+)\/history$/);
+  if (path === '/api/customers' && m === 'GET') {
+    const q = `%${(url.searchParams.get('q') || '').trim()}%`;
+    const rows = await env.DB.prepare(`SELECT c.*,
+      (SELECT COUNT(*) FROM orders o WHERE o.customer_id=c.id AND o.status='paid') orders_paid,
+      (SELECT COALESCE(SUM(o.amount),0) FROM orders o WHERE o.customer_id=c.id AND o.status='paid') total_spent
+      FROM customers c WHERE c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ? ORDER BY c.id DESC`).bind(q, q, q).all();
+    return json(rows.results);
+  }
+  if (path === '/api/customers' && m === 'POST') {
+    const parsed = customerInput(await body(request));
+    if (parsed.error) return fail(parsed.error);
+    const v = parsed.value;
+    const r = await env.DB.prepare('INSERT INTO customers(name,email,phone,notes) VALUES(?,?,?,?)').bind(v.name, v.email, v.phone, v.notes).run();
+    await audit(env, user, 'client.ajouté', v.name);
+    return json({ id: r.meta.last_row_id, message: 'Client ajouté.' }, 201);
+  }
+  if (id && m === 'PUT') {
+    const parsed = customerInput(await body(request));
+    if (parsed.error) return fail(parsed.error);
+    const v = parsed.value;
+    const r = await env.DB.prepare('UPDATE customers SET name=?,email=?,phone=?,notes=? WHERE id=?').bind(v.name, v.email, v.phone, v.notes, id[1]).run();
+    if (!r.meta.changes) return fail('Client introuvable.', 404);
+    await audit(env, user, 'client.modifié', v.name);
+    return json({ message: 'Client modifié.' });
+  }
+  if (hist && m === 'GET') {
+    const c = await env.DB.prepare('SELECT * FROM customers WHERE id=?').bind(hist[1]).first();
+    if (!c) return fail('Client introuvable.', 404);
+    const orders = await env.DB.prepare('SELECT o.id, o.amount, o.status, o.payment_method, o.created_at, p.name product FROM orders o JOIN products p ON p.id=o.product_id WHERE o.customer_id=? ORDER BY o.id DESC').bind(c.id).all();
+    const total = orders.results.filter(o => o.status === 'paid').reduce((n, o) => n + Number(o.amount || 0), 0);
+    return json({ customer: c, orders: orders.results, total_spent: total });
+  }
+  if (id && m === 'DELETE') {
+    const used = await env.DB.prepare('SELECT COUNT(*) n FROM orders WHERE customer_id=?').bind(id[1]).first();
+    if (used.n) return fail('Ce client a des commandes. Impossible de le supprimer.', 409);
+    const r = await env.DB.prepare('DELETE FROM customers WHERE id=?').bind(id[1]).run();
+    if (!r.meta.changes) return fail('Client introuvable.', 404);
+    await audit(env, user, 'client.supprimé', id[1]);
+    return json({ message: 'Client supprimé.' });
+  }
+  return fail('Route inconnue.', 404);
+}
+
+// ---------- Commandes, remboursements, factures ----------
+async function orders(request, env, user, url) {
+  const m = request.method, path = url.pathname;
+  const id = path.match(/^\/api\/orders\/(\d+)$/), status = path.match(/^\/api\/orders\/(\d+)\/status$/), invoice = path.match(/^\/api\/orders\/(\d+)\/invoice$/);
+  if (path === '/api/orders' && m === 'GET') {
+    const st = url.searchParams.get('status') || null, q = `%${(url.searchParams.get('q') || '').trim()}%`;
+    const rows = await env.DB.prepare(`${ORDER_SELECT} WHERE (? IS NULL OR o.status=?) AND (c.name LIKE ? OR p.name LIKE ? OR CAST(o.id AS TEXT) LIKE ?) ORDER BY o.id DESC LIMIT 300`).bind(st, st, q, q, q).all();
+    return json(rows.results);
+  }
+  if (id && m === 'GET') {
+    const o = await env.DB.prepare(`${ORDER_SELECT} WHERE o.id=?`).bind(id[1]).first();
+    if (!o) return fail('Commande introuvable.', 404);
+    return json(o);
+  }
+  if (path === '/api/orders' && m === 'POST') {
+    const b = await body(request);
+    const customerId = asInt(b.customer_id), productId = asInt(b.product_id), discount = asInt(b.discount ?? 0);
+    if (!customerId || !productId) return fail('Client et produit requis.');
+    if (discount === null) return fail('Remise invalide.');
+    const payment = PAYMENT_METHODS.includes(b.payment_method) ? b.payment_method : 'manual';
+    const newStatus = b.status === 'paid' ? 'paid' : 'pending';
+    const [customer, product] = await Promise.all([
+      env.DB.prepare('SELECT id FROM customers WHERE id=?').bind(customerId).first(),
+      env.DB.prepare('SELECT id, price FROM products WHERE id=? AND active=1').bind(productId).first()
+    ]);
+    if (!customer || !product) return fail('Client ou produit invalide ou désactivé.');
+    if (discount > product.price) return fail('La remise ne peut pas dépasser le prix du produit.');
+    const code = await env.DB.prepare("SELECT id, code FROM access_codes WHERE product_id=? AND status='available' AND (expires_at IS NULL OR expires_at >= date('now')) ORDER BY id LIMIT 1").bind(productId).first();
+    if (!code) return fail('Stock épuisé : aucun code disponible pour ce produit.', 409);
+    // Réservation atomique : un code ne peut être vendu qu'une seule fois
+    const claim = await env.DB.prepare("UPDATE access_codes SET status='sold', sold_at=datetime('now') WHERE id=? AND status='available'").bind(code.id).run();
+    if (!claim.meta.changes) return fail('Code déjà vendu, réessaie.', 409);
+    const amount = product.price - discount;
+    let orderId;
+    try {
+      const r = await env.DB.prepare(`INSERT INTO orders(customer_id,product_id,code_id,amount,discount,status,payment_method,paid_at) VALUES(?,?,?,?,?,?,?,${newStatus === 'paid' ? "datetime('now')" : 'NULL'})`).bind(customerId, productId, code.id, amount, discount, newStatus, payment).run();
+      orderId = r.meta.last_row_id;
+    } catch (e) {
+      await env.DB.prepare("UPDATE access_codes SET status='available', sold_at=NULL WHERE id=?").bind(code.id).run();
+      throw e;
+    }
+    await env.DB.prepare('UPDATE access_codes SET order_id=? WHERE id=?').bind(orderId, code.id).run();
+    await audit(env, user, 'commande.créée', `#${orderId}, ${amount} DA`);
+    return json({ id: orderId, access_code: code.code, amount, message: 'Commande créée.' }, 201);
+  }
+  if (status && m === 'PATCH') {
+    const b = await body(request), target = String(b.status || '');
+    if (!ORDER_STATUSES.includes(target)) return fail('Statut invalide.');
+    const o = await env.DB.prepare('SELECT * FROM orders WHERE id=?').bind(status[1]).first();
+    if (!o) return fail('Commande introuvable.', 404);
+    if (!ORDER_TRANSITIONS[o.status].includes(target)) return fail(`Passage de « ${o.status} » à « ${target} » impossible.`, 409);
+    if (target === 'paid') {
+      await env.DB.prepare("UPDATE orders SET status='paid', paid_at=datetime('now') WHERE id=?").bind(o.id).run();
+    } else if (target === 'cancelled') {
+      await env.DB.prepare("UPDATE orders SET status='cancelled', cancelled_at=datetime('now') WHERE id=?").bind(o.id).run();
+      await env.DB.prepare("UPDATE access_codes SET status='available', sold_at=NULL, order_id=NULL WHERE id=? AND order_id=?").bind(o.code_id, o.id).run();
+    } else if (target === 'refunded') {
+      const refund = (b.refund_amount === undefined || b.refund_amount === '') ? o.amount : asInt(b.refund_amount);
+      if (refund === null || refund > o.amount) return fail('Montant de remboursement invalide.');
+      await env.DB.prepare("UPDATE orders SET status='refunded', refund_amount=?, refunded_at=datetime('now') WHERE id=?").bind(refund, o.id).run();
+      if (b.release_code === true) await env.DB.prepare("UPDATE access_codes SET status='available', sold_at=NULL, order_id=NULL WHERE id=? AND order_id=?").bind(o.code_id, o.id).run();
+    }
+    await audit(env, user, `commande.${target}`, `#${o.id}`);
+    return json({ message: 'Statut modifié.' });
+  }
+  if (invoice && m === 'GET') {
+    const o = await env.DB.prepare(`${ORDER_SELECT} WHERE o.id=?`).bind(invoice[1]).first();
+    if (!o) return fail('Commande introuvable.', 404);
     return json({
-      today, customers: customers.count, pending: pending.count, stock: stock.count,
-      totalRevenue, totalProfit, totalSales: paid.results.length,
-      recent: recent.results, products: products.results, top: top.results,
-      chart: {
-        period, labels,
-        revenue: labels.map(k => series[k].revenue),
-        count: labels.map(k => series[k].count),
-        profit: labels.map(k => series[k].profit)
-      }
+      number: 'VNT-' + String(o.id).padStart(6, '0'), date: o.created_at, format: url.searchParams.get('format') === 'ticket' ? 'ticket' : 'facture',
+      shop: await getSettings(env),
+      order: { id: o.id, status: o.status, amount: o.amount, discount: o.discount, list_price: o.list_price, payment_method: o.payment_method, product: o.product, customer: o.customer, phone: o.phone, access_code: o.access_code }
     });
   }
-  if (path === '/api/products' && request.method === 'GET') return json((await env.DB.prepare('SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status=\'available\') stock FROM products p ORDER BY p.id DESC').all()).results);
-  if (path === '/api/products' && request.method === 'POST') {
-    const b=await body(request), name=String(b.name||'').trim(), category=String(b.category||'Autres'), duration=String(b.duration||'1 mois'), price=asInt(b.price), purchasePrice=asInt(b.purchase_price ?? 0);
-    if(!name || price===null || purchasePrice===null) return fail('Nom, prix de vente et prix d’achat valides requis.');
-    const r=await env.DB.prepare('INSERT INTO products(name,category,duration,price,purchase_price,description,active) VALUES(?,?,?,?,?,?,?)').bind(name,category,duration,price,purchasePrice,String(b.description||''),b.active===false?0:1).run();
-    return json({id:r.meta.last_row_id,message:'Produit ajouté.'},201);
+  return fail('Route inconnue.', 404);
+}
+
+// ---------- Dépenses et finances ----------
+async function expenses(request, env, user, url) {
+  const m = request.method, id = url.pathname.match(/^\/api\/expenses\/(\d+)$/);
+  if (url.pathname === '/api/expenses' && m === 'GET') {
+    const month = monthParam(url);
+    const rows = await env.DB.prepare("SELECT * FROM expenses WHERE (? IS NULL OR substr(spent_at,1,7)=?) ORDER BY spent_at DESC, id DESC").bind(month, month).all();
+    return json(rows.results);
   }
-  const productMatch=path.match(/^\/api\/products\/(\d+)$/);
-  if(productMatch && request.method==='PUT') {
-    const b=await body(request), name=String(b.name||'').trim(), category=String(b.category||'Autres').trim(), duration=String(b.duration||'1 mois').trim(), price=asInt(b.price), purchasePrice=asInt(b.purchase_price ?? 0);
-    if(!name || price===null || purchasePrice===null) return fail('Nom, prix de vente et prix d’achat valides requis.');
-    const existing=await env.DB.prepare('SELECT id FROM products WHERE id=?').bind(productMatch[1]).first();
-    if(!existing) return fail('Produit introuvable.',404);
-    await env.DB.prepare('UPDATE products SET name=?,category=?,duration=?,price=?,purchase_price=?,description=?,active=? WHERE id=?').bind(name,category||'Autres',duration||'1 mois',price,purchasePrice,String(b.description||''),b.active===false?0:1,productMatch[1]).run();
-    return json({message:'Produit modifié.'});
+  if (url.pathname === '/api/expenses' && m === 'POST') {
+    const b = await body(request);
+    const label = String(b.label || '').trim(), amount = asInt(b.amount);
+    const spent = String(b.spent_at || new Date().toISOString().slice(0, 10));
+    if (!label) return fail('Libellé obligatoire.');
+    if (!amount) return fail('Montant invalide.');
+    if (!DATE_RE.test(spent)) return fail('Date invalide (AAAA-MM-JJ).');
+    const r = await env.DB.prepare('INSERT INTO expenses(label,category,amount,spent_at) VALUES(?,?,?,?)').bind(label, String(b.category || 'Autres').slice(0, 60), amount, spent).run();
+    await audit(env, user, 'dépense.ajoutée', `${label}, ${amount} DA`);
+    return json({ id: r.meta.last_row_id, message: 'Dépense ajoutée.' }, 201);
   }
-  if(productMatch && request.method==='DELETE') {
-    const used=await env.DB.prepare('SELECT (SELECT COUNT(*) FROM access_codes WHERE product_id=?) + (SELECT COUNT(*) FROM orders WHERE product_id=?) AS total').bind(productMatch[1],productMatch[1]).first();
-    if(used?.total) return fail('Ce produit possède déjà des codes ou des commandes. Désactive-le au lieu de le supprimer.',409);
-    const result=await env.DB.prepare('DELETE FROM products WHERE id=?').bind(productMatch[1]).run();
-    if(!result.meta.changes) return fail('Produit introuvable.',404);
-    return json({message:'Produit supprimé.'});
+  if (id && m === 'DELETE') {
+    const r = await env.DB.prepare('DELETE FROM expenses WHERE id=?').bind(id[1]).run();
+    if (!r.meta.changes) return fail('Dépense introuvable.', 404);
+    await audit(env, user, 'dépense.supprimée', id[1]);
+    return json({ message: 'Dépense supprimée.' });
   }
-  if(path==='/api/codes' && request.method==='GET') return json((await env.DB.prepare('SELECT c.id,c.product_id,c.status,c.created_at,p.name product FROM access_codes c JOIN products p ON p.id=c.product_id ORDER BY c.id DESC LIMIT 300').all()).results);
-  if(path==='/api/codes' && request.method==='POST') {
-    const b=await body(request), productId=asInt(b.product_id), codes=Array.isArray(b.codes)?b.codes:String(b.codes||'').split(/\r?\n/);
-    const clean=[...new Set(codes.map(x=>String(x).trim()).filter(Boolean))].slice(0,500);
-    if(!productId || !clean.length) return fail('Sélectionne un produit et saisis au moins un code.');
-    const product=await env.DB.prepare('SELECT id FROM products WHERE id=?').bind(productId).first(); if(!product) return fail('Produit introuvable.',404);
-    let added=0; for(const code of clean){ try { await env.DB.prepare('INSERT INTO access_codes(product_id,code) VALUES(?,?)').bind(productId,code).run(); added++; } catch{} }
-    return json({added,message:`${added} code(s) ajouté(s).`},201);
+  return fail('Route inconnue.', 404);
+}
+async function finance(url, env) {
+  if (url.pathname === '/api/finance/monthly') return monthlyReport(env);
+  const month = monthParam(url) || bucketKey(new Date(), 'month');
+  const [sales, costs, refunds, exp, movements] = await Promise.all([
+    env.DB.prepare("SELECT COALESCE(SUM(o.amount),0) total, COUNT(*) n FROM orders o WHERE o.status='paid' AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
+    env.DB.prepare("SELECT COALESCE(SUM(COALESCE(p.purchase_price,0)),0) total FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
+    env.DB.prepare("SELECT COALESCE(SUM(o.refund_amount),0) total FROM orders o WHERE o.status='refunded' AND strftime('%Y-%m', o.refunded_at)=?").bind(month).first(),
+    env.DB.prepare("SELECT COALESCE(SUM(amount),0) total FROM expenses WHERE substr(spent_at,1,7)=?").bind(month).first(),
+    env.DB.prepare(`SELECT * FROM (
+        SELECT 'vente' AS type, COALESCE(o.paid_at,o.created_at) AS date, o.amount AS amount, p.name AS label FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?
+        UNION ALL
+        SELECT 'remboursement', o.refunded_at, o.refund_amount, p.name FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='refunded' AND strftime('%Y-%m', o.refunded_at)=?
+        UNION ALL
+        SELECT 'dépense', spent_at, amount, label FROM expenses WHERE substr(spent_at,1,7)=?
+      ) ORDER BY date DESC LIMIT 200`).bind(month, month, month).all()
+  ]);
+  const net = sales.total - refunds.total;
+  return json({ month, sales: sales.total, sales_count: sales.n, refunds: refunds.total, net_revenue: net, cost_of_codes: costs.total, expenses: exp.total, profit: net - costs.total - exp.total, movements: movements.results });
+}
+async function monthlyReport(env) {
+  const [sales, refunds, costs, exp] = await Promise.all([
+    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(paid_at,created_at)) m, SUM(amount) s FROM orders WHERE status='paid' GROUP BY m").all(),
+    env.DB.prepare("SELECT strftime('%Y-%m', refunded_at) m, SUM(refund_amount) s FROM orders WHERE status='refunded' GROUP BY m").all(),
+    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(o.paid_at,o.created_at)) m, SUM(COALESCE(p.purchase_price,0)) s FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' GROUP BY m").all(),
+    env.DB.prepare("SELECT substr(spent_at,1,7) m, SUM(amount) s FROM expenses GROUP BY m").all()
+  ]);
+  const map = rs => Object.fromEntries(rs.results.map(r => [r.m, Number(r.s) || 0]));
+  const S = map(sales), R = map(refunds), C = map(costs), E = map(exp);
+  return json({
+    months: bucketLabels('month').map(m => {
+      const net = (S[m] || 0) - (R[m] || 0), cost = C[m] || 0, ex = E[m] || 0;
+      return { month: m, sales: S[m] || 0, refunds: R[m] || 0, cost_of_codes: cost, expenses: ex, profit: net - cost - ex };
+    })
+  });
+}
+
+// ---------- Paramètres, audit, sauvegarde ----------
+async function getSettings(env) {
+  const rows = await env.DB.prepare('SELECT key, value FROM shop_settings').all();
+  const s = { ...SETTINGS_DEFAULTS };
+  for (const r of rows.results) if (r.key in s) s[r.key] = r.value;
+  return s;
+}
+async function settings(request, env, user) {
+  if (request.method === 'GET') return json(await getSettings(env));
+  if (request.method === 'PUT') {
+    const b = await body(request);
+    const stmts = Object.keys(SETTINGS_DEFAULTS).filter(k => b[k] !== undefined).map(k =>
+      env.DB.prepare('INSERT INTO shop_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(k, String(b[k]).trim().slice(0, 300)));
+    if (stmts.length) await env.DB.batch(stmts);
+    await audit(env, user, 'paramètres.modifiés', `${stmts.length} champ(s)`);
+    return json({ message: 'Paramètres enregistrés.' });
   }
-  if(path==='/api/customers' && request.method==='GET') return json((await env.DB.prepare('SELECT * FROM customers ORDER BY id DESC').all()).results);
-  if(path==='/api/customers' && request.method==='POST') {
-    const b=await body(request), name=String(b.name||'').trim(); if(!name) return fail('Le nom du client est obligatoire.');
-    const r=await env.DB.prepare('INSERT INTO customers(name,email,phone,notes) VALUES(?,?,?,?)').bind(name,String(b.email||''),String(b.phone||''),String(b.notes||'')).run(); return json({id:r.meta.last_row_id,message:'Client ajouté.'},201);
-  }
-  if(path==='/api/orders' && request.method==='GET') return json((await env.DB.prepare('SELECT o.*,c.name customer,c.phone,p.name product,ac.code access_code FROM orders o JOIN customers c ON c.id=o.customer_id JOIN products p ON p.id=o.product_id LEFT JOIN access_codes ac ON ac.id=o.code_id ORDER BY o.id DESC').all()).results);
-  if(path==='/api/orders' && request.method==='POST') {
-    const b=await body(request), customerId=asInt(b.customer_id), productId=asInt(b.product_id), amount=asInt(b.amount);
-    if(!customerId||!productId||amount===null) return fail('Client, produit et montant requis.');
-    const [customer,product,code]=await Promise.all([env.DB.prepare('SELECT id FROM customers WHERE id=?').bind(customerId).first(),env.DB.prepare('SELECT id FROM products WHERE id=? AND active=1').bind(productId).first(),env.DB.prepare("SELECT id,code FROM access_codes WHERE product_id=? AND status='available' ORDER BY id LIMIT 1").bind(productId).first()]);
-    if(!customer||!product) return fail('Client ou produit invalide.');
-    if(!code) return fail('Stock épuisé : aucun code disponible pour ce produit.',409);
-    const status=b.status==='paid'?'paid':'pending';
-    const result=await env.DB.batch([env.DB.prepare('INSERT INTO orders(customer_id,product_id,code_id,amount,status,payment_method) VALUES(?,?,?,?,?,?)').bind(customerId,productId,code.id,amount,status,String(b.payment_method||'manual')),env.DB.prepare("UPDATE access_codes SET status='sold' WHERE id=? AND status='available'").bind(code.id)]);
-    if(result[1].meta.changes!==1) return fail('Code déjà vendu, réessaie.',409);
-    return json({id:result[0].meta.last_row_id,access_code:code.code,message:'Commande créée.'},201);
-  }
-  const orderMatch=path.match(/^\/api\/orders\/(\d+)\/status$/);
-  if(orderMatch && request.method==='PATCH') { const b=await body(request), status=['pending','paid','cancelled'].includes(b.status)?b.status:null; if(!status)return fail('Statut invalide.'); await env.DB.prepare('UPDATE orders SET status=? WHERE id=?').bind(status,orderMatch[1]).run(); return json({message:'Statut modifié.'}); }
-  if(path==='/api/auth/me' && request.method==='GET') return json({user:{email:user.email,role:user.role}});
-  return fail('Route inconnue.',404);
+  return fail('Route inconnue.', 404);
+}
+async function auditList(url, env) {
+  const limit = Math.min(asInt(url.searchParams.get('limit')) || 100, 500);
+  const rows = await env.DB.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').bind(limit).all();
+  return json(rows.results);
+}
+async function backup(env) {
+  const tables = ['products', 'customers', 'orders', 'access_codes', 'expenses', 'shop_settings', 'audit_log'];
+  const out = { created_at: new Date().toISOString() };
+  for (const t of tables) out[t] = (await env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
+  return new Response(JSON.stringify(out, null, 2), { headers: { 'content-type': 'application/json; charset=utf-8', 'content-disposition': `attachment; filename="streamcards-sauvegarde-${out.created_at.slice(0, 10)}.json"`, 'cache-control': 'no-store' } });
+}
+
+// ---------- Routeur ----------
+async function handleApi(request, env) {
+  const url = new URL(request.url), path = url.pathname, m = request.method;
+  if (path === '/api/health') return json({ ok: true, app: env.APP_NAME || 'StreamCards' });
+  if (path === '/api/auth/login' && m === 'POST') return login(request, env);
+  const user = await authenticate(request, env);
+  if (!user) return fail('Session expirée ou non autorisée. Connecte-toi.', 401);
+  if (path === '/api/auth/me' && m === 'GET') return json({ user: { email: user.email, role: user.role } });
+  if (path === '/api/auth/credentials' && m === 'POST') return changeCredentials(request, env, user);
+  if (path === '/api/categories' && m === 'GET') return json({ categories: CATEGORIES, durations: DURATIONS, order_statuses: ORDER_STATUSES, payment_methods: PAYMENT_METHODS });
+  if (path === '/api/dashboard' && m === 'GET') return dashboard(url, env);
+  if (path.startsWith('/api/products')) return products(request, env, user, url);
+  if (path.startsWith('/api/codes')) return codes(request, env, user, url);
+  if (path.startsWith('/api/customers')) return customers(request, env, user, url);
+  if (path.startsWith('/api/orders')) return orders(request, env, user, url);
+  if (path.startsWith('/api/expenses')) return expenses(request, env, user, url);
+  if (path.startsWith('/api/finance')) return finance(url, env);
+  if (path === '/api/settings') return settings(request, env, user);
+  if (path === '/api/audit' && m === 'GET') return auditList(url, env);
+  if (path === '/api/backup' && m === 'GET') return backup(env);
+  return fail('Route inconnue.', 404);
 }
 
 export default {
- async fetch(request,env) {
-  const url=new URL(request.url);
-  if(url.pathname.startsWith('/api/')) { try { return await handleApi(request,env); } catch(e) { return fail('Erreur serveur : '+(e?.message||'inconnue'),500); } }
-  return env.ASSETS.fetch(request);
- }
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/')) {
+      try { return await handleApi(request, env); }
+      catch (e) { return fail('Erreur serveur : ' + (e?.message || 'inconnue'), 500); }
+    }
+    return env.ASSETS.fetch(request);
+  }
 };
