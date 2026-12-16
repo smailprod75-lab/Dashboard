@@ -9,7 +9,7 @@ const titles={dashboard:['Tableau de bord',"Bonjour, Admin 👋", "Voici un aper
 async function navigate(page){currentPage=page;$$('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const t=titles[page]||titles.dashboard;$('#pageName').textContent=t[0];$('#heading').textContent=t[1];$('#subheading').textContent=t[2];try{await renderPage(page)}catch(err){$('#pageContent').innerHTML=`<div class="panel error">${esc(err.message)}</div>`;if(err.message.includes('Session')){token='';localStorage.removeItem('sc_token');showLogin()}}}
 function table(headers,rows){if(!rows.length)return '<div class="empty">Aucune donnée pour le moment.</div>';return `<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`}
 function statusBadge(status){const labels={paid:'Payée',pending:'En attente',cancelled:'Annulée',available:'Disponible',sold:'Vendu'};return `<span class="badge ${esc(status)}">${labels[status]||esc(status)}</span>`}
-async function renderPage(page){const root=$('#pageContent');if(page==='dashboard'){const d=await api('/dashboard');cache.products=d.products||[];root.innerHTML=`<div class="stats"><div class="stat-card"><div class="stat-top">Ventes aujourd'hui <span class="stat-icon">🛒</span></div><div class="stat-value">${d.today.count}</div><div class="stat-foot">Commandes validées du jour</div></div><div class="stat-card"><div class="stat-top">Chiffre d'affaires du jour <span class="stat-icon">₮</span></div><div class="stat-value">${money(d.today.revenue)}</div><div class="stat-foot"><span class="green">●</span> Total des commandes payées</div></div><div class="stat-card"><div class="stat-top">Clients <span class="stat-icon">♙</span></div><div class="stat-value">${d.customers}</div><div class="stat-foot">Clients enregistrés</div></div><div class="stat-card"><div class="stat-top">Commandes en attente <span class="stat-icon">◷</span></div><div class="stat-value">${d.pending}</div><div class="stat-foot">À traiter</div></div></div><div class="dashboard-grid"><div class="panel"><div class="panel-head"><div><h2>Nos abonnements</h2><p>Catalogue et stock disponible</p></div><button class="link-button" data-action="products">Voir tout →</button></div><div class="product-grid">${(d.products||[]).map(p=>`<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)} · ${esc(p.description||'Abonnement numérique')}</p><div class="product-price">${money(p.price)} <small>/ durée</small></div><span class="stock-pill">${p.stock} code(s) disponible(s)</span></article>`).join('')||'<div class="empty">Ajoute ton premier produit.</div>'}</div></div><div class="panel"><div class="panel-head"><div><h2>Commandes récentes</h2><p>Les dernières transactions</p></div><button class="link-button" data-action="orders">Tout voir →</button></div>${table(['Client','Produit','Montant','Statut'],(d.recent||[]).map(o=>`<tr><td>${esc(o.customer)}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${statusBadge(o.status)}</td></tr>`))}<div class="panel-head" style="margin-top:20px"><h2>Revenu total enregistré</h2><b>${money(d.totalRevenue)}</b></div></div></div>`;root.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>navigate(b.dataset.action));return}
+async function renderPage(page){const root=$('#pageContent');if(page==='dashboard'){await renderDashboard(root);return}
 if(page==='products'){
 cache.products=await api('/products');
 const productRows=list=>list.map(p=>`<tr><td><b>${esc(p.name)}</b><br><small style="color:#7186aa">${esc(p.description)}</small></td><td>${esc(p.category)}</td><td>${esc(p.duration)}</td><td><b>${money(p.price)}</b></td><td>${p.stock}</td><td>${p.active?'<span class="badge active">Actif</span>':'<span class="badge cancelled">Inactif</span>'}</td><td><button class="secondary" data-edit="${p.id}">Modifier</button> <button class="danger" data-delete="${p.id}">Supprimer</button></td></tr>`);
@@ -28,4 +28,48 @@ if(page==='orders'){const [orders,customers,products]=await Promise.all([api('/o
 function ordersTable(orders){return table(['N°','Client','Produit','Montant','Paiement','Statut','Date','Action'],orders.map(o=>`<tr><td>#${o.id}</td><td><b>${esc(o.customer)}</b><br><small style="color:#7186aa">${esc(o.phone||'')}</small></td><td>${esc(o.product)}</td><td><b>${money(o.amount)}</b></td><td>${esc(o.payment_method)}</td><td>${statusBadge(o.status)}</td><td>${date(o.created_at)}</td><td>${o.status==='pending'?`<button class="secondary" data-paid="${o.id}">Valider paiement</button>`:'—'}</td></tr>`))}
 function wireStatus(){ $$('[data-paid]').forEach(b=>b.onclick=async()=>{try{await api(`/orders/${b.dataset.paid}/status`,{method:'PATCH',body:JSON.stringify({status:'paid'})});toast('Paiement validé');navigate('orders')}catch(e){toast(e.message)}})}function wireDeletes(){$$('[data-delete]').forEach(b=>b.onclick=async()=>{if(!confirm('Supprimer ce produit ? Cette action est définitive.'))return;try{await api(`/products/${b.dataset.delete}`,{method:'DELETE'});toast('Produit supprimé');navigate('products')}catch(e){toast(e.message)}})}
 function openModal(title,html,onSave,afterRender){const dlg=$('#modal'),form=$('#modalForm');$('#modalTitle').textContent=title;$('#modalBody').innerHTML=html;$('#modalSubmit').textContent='Enregistrer';form.dataset.save='1';form.onsubmit=async e=>{e.preventDefault();const btn=$('#modalSubmit');btn.disabled=true;try{const fd=new FormData(form),data=Object.fromEntries(fd.entries());await onSave(data);dlg.close()}catch(err){toast(err.message)}finally{btn.disabled=false}};if(afterRender)afterRender(form);dlg.showModal()}
+let dashPeriod = 'day';
+function shortLabel(l) { return l.length === 7 ? `${l.slice(5, 7)}/${l.slice(2, 4)}` : `${l.slice(8, 10)}/${l.slice(5, 7)}`; }
+function barChart(labels, values) {
+  const w = 640, h = 240, pad = 30, max = Math.max(1, ...values), bw = (w - pad * 2) / labels.length, step = Math.ceil(labels.length / 6);
+  const bars = values.map((v, i) => {
+    const bh = (v / max) * (h - pad * 2), x = pad + i * bw + bw * 0.15, y = h - pad - bh;
+    return `<rect class="bar" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${bh.toFixed(1)}" rx="3"><title>${esc(shortLabel(labels[i]))} : ${money(v)}</title></rect>`;
+  }).join('');
+  const ticks = labels.map((l, i) => i % step === 0 ? `<text class="tick" x="${(pad + i * bw + bw / 2).toFixed(1)}" y="${h - 8}" text-anchor="middle">${esc(shortLabel(l))}</text>` : '').join('');
+  return `<svg class="chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Graphique des ventes">${bars}${ticks}</svg>`;
+}
+async function renderDashboard(root) {
+  const d = await api('/dashboard?period=' + dashPeriod);
+  cache.products = d.products || [];
+  const periods = { day: 'Jour', week: 'Semaine', month: 'Mois' };
+  const tabs = Object.entries(periods).map(([k, v]) => `<button class="tab ${k === dashPeriod ? 'active' : ''}" data-period="${k}">${v}</button>`).join('');
+  const top = (d.top || []).map((p, i) => `<li><span class="rank">${i + 1}</span><div><b>${esc(p.name)}</b><small>${p.count} vente(s)</small></div><strong>${money(p.revenue)}</strong></li>`).join('') || '<div class="empty">Aucune vente pour le moment.</div>';
+  const recent = table(['Client', 'Produit', 'Montant', 'Statut'], (d.recent || []).map(o => `<tr><td>${esc(o.customer)}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${statusBadge(o.status)}</td></tr>`));
+  const products = (d.products || []).map(p => `<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)} · ${esc(p.description || 'Abonnement numérique')}</p><div class="product-price">${money(p.price)} <small>/ durée</small></div><span class="stock-pill">${p.stock} code(s) disponible(s)</span></article>`).join('') || '<div class="empty">Ajoute ton premier produit.</div>';
+  root.innerHTML = `
+  <div class="stats">
+    <div class="stat-card"><div class="stat-top">Chiffre d'affaires total <span class="stat-icon">💰</span></div><div class="stat-value">${money(d.totalRevenue)}</div><div class="stat-foot">Commandes payées</div></div>
+    <div class="stat-card"><div class="stat-top">Bénéfice estimé <span class="stat-icon">📈</span></div><div class="stat-value">${money(d.totalProfit)}</div><div class="stat-foot">Après prix d'achat</div></div>
+    <div class="stat-card"><div class="stat-top">Nombre de ventes <span class="stat-icon">🛒</span></div><div class="stat-value">${d.totalSales}</div><div class="stat-foot">Aujourd'hui : ${d.today.count} · ${money(d.today.revenue)}</div></div>
+    <div class="stat-card"><div class="stat-top">Clients <span class="stat-icon">♙</span></div><div class="stat-value">${d.customers}</div><div class="stat-foot">${d.pending} commande(s) en attente</div></div>
+  </div>
+  <div class="dashboard-grid">
+    <div class="panel">
+      <div class="panel-head"><div><h2>Ventes</h2><p>Chiffre d'affaires par ${periods[dashPeriod].toLowerCase()}</p></div><div class="tabs">${tabs}</div></div>
+      ${barChart(d.chart.labels, d.chart.revenue)}
+      <div class="panel-head" style="margin-top:20px"><div><h2>Dernières transactions</h2></div><button class="link-button" data-action="orders">Tout voir →</button></div>
+      ${recent}
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div><h2>Produits les plus vendus</h2><p>Classement par nombre de ventes</p></div></div>
+      <ul class="top-list">${top}</ul>
+      <div class="panel-head" style="margin-top:22px"><div><h2>Nos abonnements</h2><p>Catalogue et stock disponible</p></div><button class="link-button" data-action="products">Voir tout →</button></div>
+      <div class="product-grid">${products}</div>
+    </div>
+  </div>`;
+  root.querySelectorAll('[data-period]').forEach(b => b.onclick = () => { dashPeriod = b.dataset.period; navigate('dashboard'); });
+  root.querySelectorAll('[data-action]').forEach(b => b.onclick = () => navigate(b.dataset.action));
+}
+
 (async()=>{if(token){try{const me=await api('/auth/me');showApp(me.user.email)}catch{token='';localStorage.removeItem('sc_token');showLogin()}}else showLogin()})();
