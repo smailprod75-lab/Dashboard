@@ -266,36 +266,43 @@ async function codes(request, env, user, url) {
   }
   if (path === '/api/codes/auto' && m === 'POST') {
     const b = await body(request);
-    const expires = b.expires_at ? String(b.expires_at).trim() : null;
-    if (expires && !DATE_RE.test(expires)) return fail("Date d'expiration invalide (format AAAA-MM-JJ).");
+    const defaultExp = b.expires_at ? String(b.expires_at).trim() : null;
+    if (defaultExp && !DATE_RE.test(defaultExp)) return fail("Date d'expiration invalide (format AAAA-MM-JJ).");
     const lines = String(b.content || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     if (!lines.length) return fail('Le fichier ou la saisie est vide.');
     if (lines.length > 5000) return fail('Maximum 5000 lignes par import.');
     const products = (await env.DB.prepare('SELECT id, name, category, duration FROM products WHERE active=1').all()).results;
+    const isDate = x => /^\d{4}-\d{2}-\d{2}$/.test(x) || /^\d{2}\/\d{2}\/\d{4}$/.test(x);
+    const toIso = x => { const m = x.match(/^(\d{2})\/(\d{2})\/(\d{4})$/); return m ? `${m[3]}-${m[2]}-${m[1]}` : x; };
     const groups = new Map(), unmatched = [];
     let skipped = 0;
     for (const line of lines) {
-      const parts = line.split(/[;,\t|]/).map(x => x.trim()).filter(Boolean);
-      if (parts.length < 2) { unmatched.push({ line, reason: 'Format attendu : Produit;Code' }); continue; }
+      const raw = line.split(/[;,\t|]/).map(x => x.trim()).filter(Boolean);
+      if (raw.some(x => HEADER_WORDS.includes(normLabel(x)))) { skipped++; continue; }
+      const dates = raw.filter(isDate).map(toIso);
+      const parts = raw.filter(x => !isDate(x));
+      if (parts.length < 2) { unmatched.push({ line, reason: 'Format attendu : Produit;Expire le (facultatif);Code' }); continue; }
+      if (dates.length && !DATE_RE.test(dates[0])) { unmatched.push({ line, reason: 'Date d’expiration invalide' }); continue; }
       const code = parts[parts.length - 1], label = parts.slice(0, -1).join(' ');
-      if (HEADER_WORDS.includes(normLabel(label))) { skipped++; continue; }
+      const exp = dates[0] || defaultExp;
       const p = matchProduct(label, products);
       if (!p) { unmatched.push({ line, reason: `Produit « ${label} » introuvable ou ambigu` }); continue; }
-      if (!groups.has(p.id)) groups.set(p.id, { product: p, codes: new Set() });
-      groups.get(p.id).codes.add(code);
+      const key = `${p.id}|${exp || ''}`;
+      if (!groups.has(key)) groups.set(key, { product: p, expires: exp, codes: new Set() });
+      groups.get(key).codes.add(code);
     }
     let added = 0, total = 0;
     const summary = [];
-    for (const { product, codes: set } of groups.values()) {
+    for (const { product, expires: exp, codes: set } of groups.values()) {
       const list = [...set];
       let n = 0;
       total += list.length;
       for (let i = 0; i < list.length; i += 100) {
-        const res = await env.DB.batch(list.slice(i, i + 100).map(code => env.DB.prepare('INSERT OR IGNORE INTO access_codes(product_id,code,expires_at) VALUES(?,?,?)').bind(product.id, code, expires)));
+        const res = await env.DB.batch(list.slice(i, i + 100).map(code => env.DB.prepare('INSERT OR IGNORE INTO access_codes(product_id,code,expires_at) VALUES(?,?,?)').bind(product.id, code, exp)));
         n += res.reduce((sum, r) => sum + (r.meta.changes || 0), 0);
       }
       added += n;
-      summary.push({ product: `${product.name} · ${product.duration}`, added: n, duplicates: list.length - n });
+      summary.push({ product: `${product.name} · ${product.duration}${exp ? ' · expire le ' + exp : ''}`, added: n, duplicates: list.length - n });
     }
     await audit(env, user, 'codes.import_auto', `${added} code(s)`);
     return json({ added, duplicates: total - added, skipped, unmatched_count: unmatched.length, unmatched: unmatched.slice(0, 50), summary,
