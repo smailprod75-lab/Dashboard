@@ -491,12 +491,12 @@ async function finance(url, env) {
   if (url.pathname === '/api/finance/monthly') return monthlyReport(env);
   const month = monthParam(url) || bucketKey(new Date(), 'month');
   const [sales, costs, refunds, exp, movements] = await Promise.all([
-    env.DB.prepare("SELECT COALESCE(SUM(o.amount),0) total, COUNT(*) n FROM orders o WHERE o.status='paid' AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
-    env.DB.prepare("SELECT COALESCE(SUM(COALESCE(p.purchase_price,0)),0) total FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
+    env.DB.prepare("SELECT COALESCE(SUM(o.amount),0) total, COUNT(*) n FROM orders o WHERE o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
+    env.DB.prepare("SELECT COALESCE(SUM(COALESCE(p.purchase_price,0)),0) total FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
     env.DB.prepare("SELECT COALESCE(SUM(o.refund_amount),0) total FROM orders o WHERE o.status='refunded' AND strftime('%Y-%m', o.refunded_at)=?").bind(month).first(),
     env.DB.prepare("SELECT COALESCE(SUM(amount),0) total FROM expenses WHERE substr(spent_at,1,7)=?").bind(month).first(),
     env.DB.prepare(`SELECT * FROM (
-        SELECT 'vente' AS type, COALESCE(o.paid_at,o.created_at) AS date, o.amount AS amount, p.name AS label FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?
+        SELECT 'vente' AS type, COALESCE(o.paid_at,o.created_at) AS date, o.amount AS amount, p.name AS label FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?
         UNION ALL
         SELECT 'remboursement', o.refunded_at, o.refund_amount, p.name FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='refunded' AND strftime('%Y-%m', o.refunded_at)=?
         UNION ALL
@@ -508,9 +508,9 @@ async function finance(url, env) {
 }
 async function monthlyReport(env) {
   const [sales, refunds, costs, exp] = await Promise.all([
-    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(paid_at,created_at)) m, SUM(amount) s FROM orders WHERE status='paid' GROUP BY m").all(),
+    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(paid_at,created_at)) m, SUM(amount) s FROM orders WHERE status IN ('paid','refunded') GROUP BY m").all(),
     env.DB.prepare("SELECT strftime('%Y-%m', refunded_at) m, SUM(refund_amount) s FROM orders WHERE status='refunded' GROUP BY m").all(),
-    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(o.paid_at,o.created_at)) m, SUM(COALESCE(p.purchase_price,0)) s FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' GROUP BY m").all(),
+    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(o.paid_at,o.created_at)) m, SUM(COALESCE(p.purchase_price,0)) s FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status IN ('paid','refunded') GROUP BY m").all(),
     env.DB.prepare("SELECT substr(spent_at,1,7) m, SUM(amount) s FROM expenses GROUP BY m").all()
   ]);
   const map = rs => Object.fromEntries(rs.results.map(r => [r.m, Number(r.s) || 0]));
