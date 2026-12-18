@@ -6,7 +6,7 @@ const DURATIONS = ['1 mois', '3 mois', '6 mois', '12 mois', 'Sans durée'];
 const ORDER_STATUSES = ['pending', 'paid', 'cancelled', 'refunded'];
 const ORDER_TRANSITIONS = { pending: ['paid', 'cancelled'], paid: ['refunded'], cancelled: [], refunded: [] };
 const PAYMENT_METHODS = ['manual', 'baridimob', 'virement', 'autre'];
-const SETTINGS_DEFAULTS = { shop_name: 'StreamCards', shop_address: '', shop_phone: '', shop_email: '', currency: 'DA', invoice_footer: 'Merci de votre confiance.', bal_mobilis: '0', bal_djezzy: '0', bal_ooredoo: '0', com_mobilis: '0', com_djezzy: '0', com_ooredoo: '0' };
+const SETTINGS_DEFAULTS = { shop_name: 'StreamCards', shop_address: '', shop_phone: '', shop_email: '', currency: 'DA', invoice_footer: 'Merci de votre confiance.', bal_mobilis: '0', bal_djezzy: '0', bal_ooredoo: '0', com_mobilis: '0', com_djezzy: '0', com_ooredoo: '0', seuil_stock: '5' };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
@@ -161,6 +161,8 @@ async function dashboard(url, env, user) {
     recent: recent.results, products: products.results, top: top.results, expiring: expiring.results, flexy,
     chart: { period, labels, revenue: labels.map(k => series[k].revenue), count: labels.map(k => series[k].count), profit: labels.map(k => series[k].profit) }
   };
+  const sset = await getSettings(env);
+  out.stock_threshold = Number.isFinite(Number(sset.seuil_stock)) ? Number(sset.seuil_stock) : 5;
   const lastBk = await env.DB.prepare("SELECT value FROM shop_settings WHERE key='last_backup'").first();
   out.last_backup = lastBk ? lastBk.value : null;
   if (user.role !== 'admin') { delete out.totalProfit; delete out.chart.profit; delete out.last_backup; if (out.flexy) delete out.flexy.profit; }
@@ -569,6 +571,7 @@ async function settings(request, env, user) {
   if (request.method === 'GET') return json(await getSettings(env));
   if (request.method === 'PUT') {
     const b = await body(request);
+    if (b.seuil_stock !== undefined && !(Number.isInteger(Number(b.seuil_stock)) && Number(b.seuil_stock) >= 0)) return fail('Seuil de stock invalide : nombre entier, 0 ou plus (0 désactive l’alerte).');
     const stmts = Object.keys(SETTINGS_DEFAULTS).filter(k => b[k] !== undefined).map(k =>
       env.DB.prepare('INSERT INTO shop_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(k, String(b[k]).trim().slice(0, 300)));
     if (stmts.length) await env.DB.batch(stmts);

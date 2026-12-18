@@ -145,7 +145,8 @@ function barChart(labels, values) {
 // ---------- Tableau de bord ----------
 async function renderDashboard(root) {
   const [d, allProducts] = await Promise.all([api('/dashboard?period=' + dashPeriod), api('/products')]);
-  const low = allProducts.filter(p => p.active && p.requires_code !== 0 && p.stock < 5);
+  const thr = d.stock_threshold ?? 5;
+  const low = allProducts.filter(p => p.active && p.requires_code !== 0 && p.stock < thr);
   const alert = low.length && currentRole === 'admin' ? `<div style="background:#382b13;color:#f7c45d;border:1px solid #6b4f1d;border-radius:12px;padding:12px 16px;margin-bottom:18px">⚠ Stock bas : ${low.map(p => `${esc(p.name)} ${esc(p.duration)} (${p.stock})`).join(' · ')}</div>` : '';
   const expAlert = (d.expiring || []).length ? `<div style="background:#2a2442;color:#c9bdff;border:1px solid #4a3f7a;border-radius:12px;padding:12px 16px;margin-bottom:18px">⏳ Codes qui expirent dans les 7 jours : <b>${d.expiring.length}</b><br>${d.expiring.slice(0, 5).map(c => `${esc(c.product)} ${esc(c.duration)} · ${c.status === 'sold' ? esc(c.customer || 'client inconnu') : 'disponible'} · ${esc(c.expires_at)}`).join('<br>')}</div>` : '';
   const periods = { day: 'Jour', week: 'Semaine', month: 'Mois' };
@@ -841,6 +842,7 @@ async function renderSettings(root) {
           <label class="field">Téléphone<input name="shop_phone" value="${esc(s.shop_phone)}"></label>
           <label class="field">Email<input name="shop_email" type="email" value="${esc(s.shop_email)}"></label>
         </div>
+        <label class="field">Seuil d’alerte de stock (codes)<input name="seuil_stock" type="number" min="0" step="1" value="${esc(s.seuil_stock)}"></label>
         <label class="field">Devise<input name="currency" value="${esc(s.currency)}"></label>
         <label class="field">Pied de facture<input name="invoice_footer" value="${esc(s.invoice_footer)}"></label>
         <button class="primary" type="submit">Enregistrer</button>
