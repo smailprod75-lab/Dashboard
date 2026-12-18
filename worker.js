@@ -152,11 +152,11 @@ async function dashboard(url, env, user) {
   const expDays = Math.min(Math.max(Number(dset.alerte_expiration_jours) || 7, 1), 365);
   const expiring = await env.DB.prepare(`SELECT c.id, p.name product, p.duration, c.expires_at, c.status, cu.name customer, cu.phone
     FROM access_codes c JOIN products p ON p.id=c.product_id
-    LEFT JOIN orders o ON o.code_id=c.id AND o.status<>'cancelled'
+    LEFT JOIN orders o ON o.code_id=c.id AND o.status IN ('paid','pending')
     LEFT JOIN customers cu ON cu.id=o.customer_id
     WHERE c.expires_at IS NOT NULL AND c.expires_at >= date('now') AND c.expires_at <= date('now','+${expDays} days')
       AND c.status IN ('available','sold')
-    ORDER BY c.expires_at LIMIT 50`).all();
+    ORDER BY CASE WHEN c.status='sold' THEN 0 ELSE 1 END, c.expires_at LIMIT 50`).all();
   const out = {
     today, customers: customers.count, pending: pending.count, stock: stock.count,
     totalRevenue, totalProfit, totalSales: mainCount,
