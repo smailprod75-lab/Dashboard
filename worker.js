@@ -1,8 +1,8 @@
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 const fail = (message, status = 400) => json({ error: message }, status);
 
-const CATEGORIES = ['Netflix', 'IPTV', 'Disney+', 'Spotify', 'YouTube Premium', 'Autres'];
-const DURATIONS = ['1 mois', '3 mois', '6 mois', '12 mois'];
+const CATEGORIES = ['Netflix', 'IPTV', 'Disney+', 'Spotify', 'YouTube Premium', 'Flexy', 'Autres'];
+const DURATIONS = ['1 mois', '3 mois', '6 mois', '12 mois', 'Sans durée'];
 const ORDER_STATUSES = ['pending', 'paid', 'cancelled', 'refunded'];
 const ORDER_TRANSITIONS = { pending: ['paid', 'cancelled'], paid: ['refunded'], cancelled: [], refunded: [] };
 const PAYMENT_METHODS = ['manual', 'baridimob', 'virement', 'autre'];
@@ -171,7 +171,7 @@ function productInput(b) {
   if (price === null) return { error: 'Prix de vente invalide.' };
   if (purchase === null) return { error: "Prix d'achat invalide." };
   if (purchase > price) return { error: "Le prix d'achat ne peut pas dépasser le prix de vente." };
-  return { value: { name, category, duration, price, purchase_price: purchase, description: String(b.description || '').trim().slice(0, 500), active: isFalse(b.active) ? 0 : 1 } };
+  return { value: { name, category, duration, price, purchase_price: purchase, description: String(b.description || '').trim().slice(0, 500), active: isFalse(b.active) ? 0 : 1, requires_code: isFalse(b.requires_code) ? 0 : 1 } };
 }
 async function products(request, env, user, url) {
   const m = request.method, path = url.pathname;
@@ -187,7 +187,7 @@ async function products(request, env, user, url) {
     const parsed = productInput(await body(request));
     if (parsed.error) return fail(parsed.error);
     const v = parsed.value;
-    const r = await env.DB.prepare('INSERT INTO products(name,category,duration,price,purchase_price,description,active) VALUES(?,?,?,?,?,?,?)').bind(v.name, v.category, v.duration, v.price, v.purchase_price, v.description, v.active).run();
+    const r = await env.DB.prepare('INSERT INTO products(name,category,duration,price,purchase_price,description,active,requires_code) VALUES(?,?,?,?,?,?,?,?)').bind(v.name, v.category, v.duration, v.price, v.purchase_price, v.description, v.active, v.requires_code).run();
     await audit(env, user, 'produit.ajouté', v.name);
     return json({ id: r.meta.last_row_id, message: 'Produit ajouté.' }, 201);
   }
@@ -197,7 +197,7 @@ async function products(request, env, user, url) {
     const v = parsed.value;
     const exists = await env.DB.prepare('SELECT id FROM products WHERE id=?').bind(id[1]).first();
     if (!exists) return fail('Produit introuvable.', 404);
-    await env.DB.prepare('UPDATE products SET name=?,category=?,duration=?,price=?,purchase_price=?,description=?,active=? WHERE id=?').bind(v.name, v.category, v.duration, v.price, v.purchase_price, v.description, v.active, id[1]).run();
+    await env.DB.prepare('UPDATE products SET name=?,category=?,duration=?,price=?,purchase_price=?,description=?,active=?,requires_code=? WHERE id=?').bind(v.name, v.category, v.duration, v.price, v.purchase_price, v.description, v.active, v.requires_code, id[1]).run();
     await audit(env, user, 'produit.modifié', v.name);
     return json({ message: 'Produit modifié.' });
   }
@@ -406,27 +406,33 @@ async function orders(request, env, user, url) {
     const newStatus = b.status === 'paid' ? 'paid' : 'pending';
     const [customer, product] = await Promise.all([
       env.DB.prepare('SELECT id FROM customers WHERE id=?').bind(customerId).first(),
-      env.DB.prepare('SELECT id, price FROM products WHERE id=? AND active=1').bind(productId).first()
+      env.DB.prepare('SELECT id, price, requires_code FROM products WHERE id=? AND active=1').bind(productId).first()
     ]);
     if (!customer || !product) return fail('Client ou produit invalide ou désactivé.');
     if (discount > product.price) return fail('La remise ne peut pas dépasser le prix du produit.');
-    const code = await env.DB.prepare("SELECT id, code FROM access_codes WHERE product_id=? AND status='available' AND (expires_at IS NULL OR expires_at >= date('now')) ORDER BY id LIMIT 1").bind(productId).first();
-    if (!code) return fail('Stock épuisé : aucun code disponible pour ce produit.', 409);
-    // Réservation atomique : un code ne peut être vendu qu'une seule fois
-    const claim = await env.DB.prepare("UPDATE access_codes SET status='sold', sold_at=datetime('now') WHERE id=? AND status='available'").bind(code.id).run();
-    if (!claim.meta.changes) return fail('Code déjà vendu, réessaie.', 409);
     const amount = product.price - discount;
+    const needsCode = !!product.requires_code;
+    const recharge = String(b.recharge_number || '').trim();
+    if (!needsCode && !recharge) return fail('Numéro à recharger obligatoire pour ce produit.');
+    let code = null;
+    if (needsCode) {
+      code = await env.DB.prepare("SELECT id, code FROM access_codes WHERE product_id=? AND status='available' AND (expires_at IS NULL OR expires_at >= date('now')) ORDER BY id LIMIT 1").bind(productId).first();
+      if (!code) return fail('Stock épuisé : aucun code disponible pour ce produit.', 409);
+      // Réservation atomique : un code ne peut être vendu qu'une seule fois
+      const claim = await env.DB.prepare("UPDATE access_codes SET status='sold', sold_at=datetime('now') WHERE id=? AND status='available'").bind(code.id).run();
+      if (!claim.meta.changes) return fail('Code déjà vendu, réessaie.', 409);
+    }
     let orderId;
     try {
-      const r = await env.DB.prepare(`INSERT INTO orders(customer_id,product_id,code_id,amount,discount,status,payment_method,paid_at) VALUES(?,?,?,?,?,?,?,${newStatus === 'paid' ? "datetime('now')" : 'NULL'})`).bind(customerId, productId, code.id, amount, discount, newStatus, payment).run();
+      const r = await env.DB.prepare(`INSERT INTO orders(customer_id,product_id,code_id,amount,discount,status,payment_method,paid_at,recharge_number) VALUES(?,?,?,?,?,?,?,${newStatus === 'paid' ? "datetime('now')" : 'NULL'},?)`).bind(customerId, productId, code ? code.id : null, amount, discount, newStatus, payment, recharge || null).run();
       orderId = r.meta.last_row_id;
     } catch (e) {
-      await env.DB.prepare("UPDATE access_codes SET status='available', sold_at=NULL WHERE id=?").bind(code.id).run();
+      if (code) await env.DB.prepare("UPDATE access_codes SET status='available', sold_at=NULL WHERE id=?").bind(code.id).run();
       throw e;
     }
-    await env.DB.prepare('UPDATE access_codes SET order_id=? WHERE id=?').bind(orderId, code.id).run();
+    if (code) await env.DB.prepare('UPDATE access_codes SET order_id=? WHERE id=?').bind(orderId, code.id).run();
     await audit(env, user, 'commande.créée', `#${orderId}, ${amount} DA`);
-    return json({ id: orderId, access_code: code.code, amount, message: 'Commande créée.' }, 201);
+    return json({ id: orderId, access_code: code ? code.code : null, amount, message: 'Commande créée.' }, 201);
   }
   if (status && m === 'PATCH') {
     const b = await body(request), target = String(b.status || '');
@@ -492,7 +498,7 @@ async function finance(url, env) {
   const month = monthParam(url) || bucketKey(new Date(), 'month');
   const [sales, costs, refunds, exp, movements] = await Promise.all([
     env.DB.prepare("SELECT COALESCE(SUM(o.amount),0) total, COUNT(*) n FROM orders o WHERE o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
-    env.DB.prepare("SELECT COALESCE(SUM(COALESCE(p.purchase_price,0)),0) total FROM orders o JOIN products p ON p.id=o.product_id JOIN access_codes ac ON ac.id=o.code_id AND ac.status='sold' WHERE o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
+    env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN p.requires_code=0 OR ac.status='sold' THEN COALESCE(p.purchase_price,0) ELSE 0 END),0) total FROM orders o JOIN products p ON p.id=o.product_id LEFT JOIN access_codes ac ON ac.id=o.code_id WHERE o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
     env.DB.prepare("SELECT COALESCE(SUM(o.refund_amount),0) total FROM orders o WHERE o.status='refunded' AND strftime('%Y-%m', o.refunded_at)=?").bind(month).first(),
     env.DB.prepare("SELECT COALESCE(SUM(amount),0) total FROM expenses WHERE substr(spent_at,1,7)=?").bind(month).first(),
     env.DB.prepare(`SELECT * FROM (
@@ -510,7 +516,7 @@ async function monthlyReport(env) {
   const [sales, refunds, costs, exp] = await Promise.all([
     env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(paid_at,created_at)) m, SUM(amount) s FROM orders WHERE status IN ('paid','refunded') GROUP BY m").all(),
     env.DB.prepare("SELECT strftime('%Y-%m', refunded_at) m, SUM(refund_amount) s FROM orders WHERE status='refunded' GROUP BY m").all(),
-    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(o.paid_at,o.created_at)) m, SUM(COALESCE(p.purchase_price,0)) s FROM orders o JOIN products p ON p.id=o.product_id JOIN access_codes ac ON ac.id=o.code_id AND ac.status='sold' WHERE o.status IN ('paid','refunded') GROUP BY m").all(),
+    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(o.paid_at,o.created_at)) m, SUM(CASE WHEN p.requires_code=0 OR ac.status='sold' THEN COALESCE(p.purchase_price,0) ELSE 0 END) s FROM orders o JOIN products p ON p.id=o.product_id LEFT JOIN access_codes ac ON ac.id=o.code_id WHERE o.status IN ('paid','refunded') GROUP BY m").all(),
     env.DB.prepare("SELECT substr(spent_at,1,7) m, SUM(amount) s FROM expenses GROUP BY m").all()
   ]);
   const map = rs => Object.fromEntries(rs.results.map(r => [r.m, Number(r.s) || 0]));

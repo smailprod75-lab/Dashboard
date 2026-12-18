@@ -126,7 +126,7 @@ function barChart(labels, values) {
 // ---------- Tableau de bord ----------
 async function renderDashboard(root) {
   const [d, allProducts] = await Promise.all([api('/dashboard?period=' + dashPeriod), api('/products')]);
-  const low = allProducts.filter(p => p.active && p.stock < 5);
+  const low = allProducts.filter(p => p.active && p.requires_code !== 0 && p.stock < 5);
   const alert = low.length ? `<div style="background:#382b13;color:#f7c45d;border:1px solid #6b4f1d;border-radius:12px;padding:12px 16px;margin-bottom:18px">⚠ Stock bas : ${low.map(p => `${esc(p.name)} ${esc(p.duration)} (${p.stock})`).join(' · ')}</div>` : '';
   const expAlert = (d.expiring || []).length ? `<div style="background:#2a2442;color:#c9bdff;border:1px solid #4a3f7a;border-radius:12px;padding:12px 16px;margin-bottom:18px">⏳ Codes qui expirent dans les 7 jours : <b>${d.expiring.length}</b><br>${d.expiring.slice(0, 5).map(c => `${esc(c.product)} ${esc(c.duration)} · ${c.status === 'sold' ? esc(c.customer || 'client inconnu') : 'disponible'} · ${esc(c.expires_at)}`).join('<br>')}</div>` : '';
   const periods = { day: 'Jour', week: 'Semaine', month: 'Mois' };
@@ -170,12 +170,13 @@ function productForm(p) {
     <label class="field">Prix d’achat (DA)<input name="purchase_price" type="number" min="0" required value="${p.purchase_price ?? 0}"></label>
   </div>
   <label class="field">Description<textarea name="description">${esc(p.description || '')}</textarea></label>
+  <label class="check"><input type="checkbox" name="requires_code" ${p.requires_code === 0 ? '' : 'checked'}> Vente avec code (décocher pour une recharge sans code)</label>
   <label class="check"><input type="checkbox" name="active" ${p.active === 0 ? '' : 'checked'}> Produit actif</label>`;
 }
 function productModal(p) {
   const isNew = !p;
   openModal(isNew ? 'Ajouter un produit' : 'Modifier le produit', productForm(p || {}), async (data, form) => {
-    const body = { name: data.name, category: data.category, duration: data.duration, price: data.price, purchase_price: data.purchase_price || 0, description: data.description || '', active: form.querySelector('[name=active]').checked };
+    const body = { name: data.name, category: data.category, duration: data.duration, price: data.price, purchase_price: data.purchase_price || 0, description: data.description || '', active: form.querySelector('[name=active]').checked, requires_code: form.querySelector('[name=requires_code]').checked };
     await api(isNew ? '/products' : `/products/${p.id}`, { method: isNew ? 'POST' : 'PUT', body: JSON.stringify(body) });
     toast(isNew ? 'Produit ajouté.' : 'Produit modifié.');
     navigate('products');
@@ -191,7 +192,7 @@ async function renderProducts(root) {
     <td>${esc(p.category)}</td><td>${esc(p.duration)}</td>
     <td><b>${money(p.price)}</b><br>${muted('achat ' + money(p.purchase_price))}</td>
     <td>${money(p.price - p.purchase_price)}</td>
-    <td>${p.stock}<br>${muted(p.sold + ' vendu(s)')}</td>
+    <td>${p.requires_code === 0 ? 'Recharge' : p.stock}<br>${muted(p.sold + ' vendu(s)')}</td>
     <td>${p.active ? '<span class="badge active">Actif</span>' : '<span class="badge cancelled">Inactif</span>'}</td>
     <td class="actions"><button class="secondary" data-edit="${p.id}">Modifier</button>
       <button class="secondary" data-toggle="${p.id}" data-active="${p.active}">${p.active ? 'Désactiver' : 'Activer'}</button>
@@ -420,16 +421,17 @@ async function orderModal() {
   const active = products.filter(p => p.active);
   openModal('Nouvelle commande', `
     <label class="field">Client<select name="customer_id" required>${customers.map(c => `<option value="${c.id}">${esc(c.name)} ${esc(c.phone || '')}</option>`).join('')}</select></label>
-    <label class="field">Produit<select name="product_id" required>${active.map(p => `<option value="${p.id}" data-price="${p.price}">${esc(p.name)} · ${money(p.price)} (stock ${p.stock})</option>`).join('')}</select></label>
+    <label class="field">Produit<select name="product_id" required>${active.map(p => `<option value="${p.id}" data-price="${p.price}">${esc(p.name)} · ${money(p.price)} (${p.requires_code === 0 ? 'recharge' : 'stock ' + p.stock})</option>`).join('')}</select></label>
     <div class="grid-2">
       <label class="field">Remise (DA)<input name="discount" type="number" min="0" value="0"></label>
       <label class="field">Paiement<select name="payment_method">${opt(meta.payment_methods, 'manual', x => PAYMENTS[x])}</select></label>
     </div>
+    <label class="field">Numéro à recharger (si recharge)<input name="recharge_number" placeholder="Ex. 0557063536"></label>
     <label class="field">Statut<select name="status"><option value="pending">En attente</option><option value="paid">Payée</option></select></label>
     <div class="total-line">Total : <b id="orderTotal">—</b></div>`,
     async data => {
       const r = await api('/orders', { method: 'POST', body: JSON.stringify(data) });
-      toast(`Commande #${r.id} créée. Code : ${r.access_code}`); navigate('orders');
+      toast(r.access_code ? `Commande #${r.id} créée. Code : ${r.access_code}` : `Commande #${r.id} créée (recharge).`); navigate('orders');
     },
     form => {
       const sel = form.querySelector('[name=product_id]'), disc = form.querySelector('[name=discount]'), out = form.querySelector('#orderTotal');
@@ -518,6 +520,7 @@ async function orderDetail(id) {
     ${row('Remise', money(o.discount))}
     ${row('Montant', money(o.amount))}
     ${row('Paiement', esc(PAYMENTS[o.payment_method] || o.payment_method))}
+    ${o.recharge_number ? row('Numéro rechargé', esc(o.recharge_number)) : ''}
     ${row('Code remis', o.access_code ? `<code>${esc(o.access_code)}</code>` : '—')}
     ${row('Créée le', when(o.created_at))}
     ${row('Payée le', when(o.paid_at))}
