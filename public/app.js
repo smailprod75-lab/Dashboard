@@ -239,7 +239,7 @@ async function renderCodes(root) {
     <td><code>••••••••••••</code></td>
     <td>${badge(c.status)}</td>
     <td>${c.expires_at ? esc(c.expires_at) : muted('Sans expiration')}</td>
-    <td>${c.customer ? esc(c.customer) + '<br>' + muted('commande #' + c.order_id) : '—'}</td>
+    <td>${c.status === 'sold' && c.customer ? esc(c.customer) + '<br>' + muted('commande #' + c.order_id) : '—'}</td>
     <td>${when(c.sold_at)}</td>
     <td class="actions">${c.status === 'available' ? `<button class="danger" data-del="${c.id}">Supprimer</button>` : '—'}</td></tr>`;
   });
