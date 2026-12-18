@@ -363,6 +363,63 @@ async function customerHistory(id) {
 }
 
 // ---------- Commandes ----------
+async function findOrCreateCustomer(name, phone) {
+  const ph = String(phone || '').trim();
+  if (ph) {
+    const found = await api('/customers?q=' + encodeURIComponent(ph));
+    const exact = found.find(c => String(c.phone || '').replace(/\s/g, '') === ph.replace(/\s/g, ''));
+    if (exact) return exact.id;
+  }
+  const nm = String(name || '').trim();
+  if (!nm) throw new Error('Nom ou téléphone du client requis.');
+  const r = await api('/customers', { method: 'POST', body: JSON.stringify({ name: nm, phone: ph }) });
+  return r.id;
+}
+function flexyResult(r, number, isRecharge) {
+  const body = isRecharge
+    ? `<p>Recharge enregistrée pour le numéro <b>${esc(number)}</b>.</p><p class="muted">Aucun code n’a été utilisé.</p>`
+    : `<p>Carte attribuée :</p><p style="font-size:20px;font-weight:700;letter-spacing:1px"><code>${esc(r.access_code)}</code></p><button class="secondary" id="copyCode">Copier le code</button>`;
+  openModal(`Vente Flexy · commande #${r.id}`, body, null);
+  const btn = document.getElementById('copyCode');
+  if (btn) btn.onclick = async () => {
+    try { await navigator.clipboard.writeText(r.access_code); toast('Code copié.'); }
+    catch { toast('Copie impossible : sélectionne le code à la souris.'); }
+  };
+}
+async function flexyModal() {
+  const products = (await api('/products')).filter(p => p.active && p.category === 'Flexy');
+  if (!products.length) return toast('Aucun produit Flexy actif. Crée-le dans Produits.');
+  const opts = products.map(p => `<option value="${p.id}" data-price="${p.price}" data-recharge="${p.requires_code === 0 ? 1 : 0}">${esc(p.name)} · ${money(p.price)} · ${p.requires_code === 0 ? 'recharge' : 'stock ' + p.stock}</option>`).join('');
+  openModal('Vente Flexy', `
+    <label class="field">Produit<select name="product_id" required>${opts}</select></label>
+    <label class="field">Numéro à recharger (recharge uniquement)<input name="number" inputmode="numeric" placeholder="Ex. 0557063536"></label>
+    <div class="grid-2">
+      <label class="field">Nom du client<input name="cname" placeholder="Si client nouveau"></label>
+      <label class="field">Téléphone<input name="cphone" inputmode="tel" placeholder="05 / 06 / 07…"></label>
+    </div>
+    <div class="grid-2">
+      <label class="field">Paiement<select name="payment_method">${opt(meta.payment_methods, 'manual', x => PAYMENTS[x])}</select></label>
+      <label class="field">Remise (DA)<input name="discount" type="number" min="0" value="0"></label>
+    </div>
+    <div class="total-line">Total : <b id="flexyTotal">—</b></div>`,
+    async (data, form) => {
+      const sel = form.querySelector('[name=product_id]');
+      const isRecharge = sel.selectedOptions[0].dataset.recharge === '1';
+      const number = String(data.number || '').trim();
+      if (isRecharge && !number) throw new Error('Numéro à recharger obligatoire.');
+      const customerId = await findOrCreateCustomer(data.cname, data.cphone);
+      const payload = { customer_id: customerId, product_id: data.product_id, payment_method: data.payment_method, discount: data.discount || 0, status: 'paid' };
+      if (isRecharge) payload.recharge_number = number;
+      const r = await api('/orders', { method: 'POST', body: JSON.stringify(payload) });
+      navigate('orders');
+      setTimeout(() => flexyResult(r, number, isRecharge), 0);
+    },
+    form => {
+      const sel = form.querySelector('[name=product_id]'), disc = form.querySelector('[name=discount]'), out = form.querySelector('#flexyTotal');
+      const update = () => { const price = Number(sel.selectedOptions[0]?.dataset.price || 0); out.textContent = money(Math.max(0, price - Number(disc.value || 0))); };
+      sel.onchange = update; disc.oninput = update; update();
+    });
+}
 const setStatus = (id, body) => api(`/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) });
 function orderActions(o) {
   const b = [`<button class="secondary" data-detail="${o.id}">Détails</button>`, `<button class="secondary" data-print="${o.id}">Facture</button>`, `<button class="secondary" data-ticket="${o.id}">Ticket</button>`];
@@ -377,7 +434,7 @@ async function renderOrders(root) {
         <select id="fStatus"><option value="">Tous les statuts</option>${opt(meta.order_statuses, orderFilter.status, x => STATUS[x])}</select>
         <input class="search-input" id="q" placeholder="Client, produit ou N°…" value="${esc(orderFilter.q)}">
       </div>
-      <div class="filters"><button class="secondary" id="exportOrders">Exporter CSV</button><button class="primary" id="addOrder">＋ Nouvelle commande</button></div>
+      <div class="filters"><button class="secondary" id="exportOrders">Exporter CSV</button><button class="primary" id="flexyBtn">⚡ Vente Flexy</button> <button class="primary" id="addOrder">＋ Nouvelle commande</button></div>
     </div>
     <div id="tableContent"></div></div>`;
   const load = async () => {
@@ -404,6 +461,7 @@ async function renderOrders(root) {
   $('#fStatus').onchange = e => { orderFilter.status = e.target.value; load(); };
   $('#q').oninput = e => { orderFilter.q = e.target.value.trim(); clearTimeout(timer); timer = setTimeout(load, 250); };
   $('#addOrder').onclick = orderModal;
+  $('#flexyBtn').onclick = flexyModal;
   $('#exportOrders').onclick = () => exportCsv('commandes', ['N°', 'Client', 'Téléphone', 'Produit', 'Montant', 'Remise', 'Paiement', 'Statut', 'Date'], lastOrders.map(o => [o.id, o.customer, o.phone, o.product, o.amount, o.discount, o.payment_method, o.status, o.created_at]));
   await load();
 }
