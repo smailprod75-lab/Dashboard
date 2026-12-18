@@ -107,6 +107,7 @@ async function navigate(page) {
   $$('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.page === page));
   const t = TITLES[page] || TITLES.dashboard;
   $('#pageName').textContent = t[0]; $('#heading').textContent = t[1]; $('#subheading').textContent = t[2];
+  if (page === 'dashboard' && currentRole !== 'admin') $('#heading').textContent = 'Bonjour 👋';
   $('#pageContent').innerHTML = '<div class="empty">Chargement…</div>';
   try { await PAGES[page]($('#pageContent')); }
   catch (err) { $('#pageContent').innerHTML = `<div class="panel error">${esc(err.message)}</div>`; }
@@ -145,7 +146,7 @@ function barChart(labels, values) {
 async function renderDashboard(root) {
   const [d, allProducts] = await Promise.all([api('/dashboard?period=' + dashPeriod), api('/products')]);
   const low = allProducts.filter(p => p.active && p.requires_code !== 0 && p.stock < 5);
-  const alert = low.length ? `<div style="background:#382b13;color:#f7c45d;border:1px solid #6b4f1d;border-radius:12px;padding:12px 16px;margin-bottom:18px">⚠ Stock bas : ${low.map(p => `${esc(p.name)} ${esc(p.duration)} (${p.stock})`).join(' · ')}</div>` : '';
+  const alert = low.length && currentRole === 'admin' ? `<div style="background:#382b13;color:#f7c45d;border:1px solid #6b4f1d;border-radius:12px;padding:12px 16px;margin-bottom:18px">⚠ Stock bas : ${low.map(p => `${esc(p.name)} ${esc(p.duration)} (${p.stock})`).join(' · ')}</div>` : '';
   const expAlert = (d.expiring || []).length ? `<div style="background:#2a2442;color:#c9bdff;border:1px solid #4a3f7a;border-radius:12px;padding:12px 16px;margin-bottom:18px">⏳ Codes qui expirent dans les 7 jours : <b>${d.expiring.length}</b><br>${d.expiring.slice(0, 5).map(c => `${esc(c.product)} ${esc(c.duration)} · ${c.status === 'sold' ? esc(c.customer || 'client inconnu') : 'disponible'} · ${esc(c.expires_at)}`).join('<br>')}</div>` : '';
   const periods = { day: 'Jour', week: 'Semaine', month: 'Mois' };
   const tabs = Object.entries(periods).map(([k, v]) => `<button class="tab ${k === dashPeriod ? 'active' : ''}" data-period="${k}">${v}</button>`).join('');
