@@ -87,7 +87,7 @@ async function login(request, env) {
   const password = String(input.password || '');
   if (await isLocked(env, email)) return fail('Trop de tentatives. Réessaie dans 15 minutes.', 429);
   const count = (await env.DB.prepare('SELECT COUNT(*) c FROM users').first()).c;
-  let user = await env.DB.prepare('SELECT id,email,role,password_hash FROM users WHERE email=?').bind(email).first();
+  let user = await env.DB.prepare('SELECT id,email,role,password_hash,active FROM users WHERE email=?').bind(email).first();
   if (!user) {
     // Création du premier compte uniquement, à partir des secrets, quand la table est vide
     const bootstrap = count === 0 && env.ADMIN_EMAIL && env.ADMIN_PASSWORD;
@@ -99,6 +99,7 @@ async function login(request, env) {
   } else if (!(await verifyPassword(password, user.password_hash))) {
     await registerFailure(env, email); return fail('Identifiants incorrects.', 401);
   }
+  if (user.active === 0) return fail('Compte désactivé. Contacte l’administrateur.', 403);
   await env.DB.prepare('DELETE FROM login_attempts WHERE email=?').bind(email).run();
   const token = await sign({ sub: user.id, email: user.email, role: user.role, exp: nowSec() + 86400 }, env.JWT_SECRET);
   await audit(env, user, 'connexion', 'succès');
@@ -440,6 +441,7 @@ async function orders(request, env, user, url) {
   }
   if (status && m === 'PATCH') {
     const b = await body(request), target = String(b.status || '');
+    if (user.role !== 'admin' && target !== 'paid') return fail('Action réservée à l’administrateur.', 403);
     if (!ORDER_STATUSES.includes(target)) return fail('Statut invalide.');
     const o = await env.DB.prepare('SELECT * FROM orders WHERE id=?').bind(status[1]).first();
     if (!o) return fail('Commande introuvable.', 404);
@@ -672,15 +674,110 @@ async function flexyHistory(url, env) {
   return { rows, totals: { count, amount }, byOperator };
 }
 
+// ---------- Équipe et clé de secours ----------
+const ROLES = ['admin', 'vendeur'];
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function makeRecoveryKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(20));
+  let raw = '';
+  for (const b of bytes) raw += RECOVERY_ALPHABET[b % 32];
+  return raw.match(/.{4}/g).join('-');
+}
+async function listUsers(env) {
+  const rows = await env.DB.prepare('SELECT id, email, role, active, created_at FROM users ORDER BY id').all();
+  return json(rows.results);
+}
+async function createUser(request, env, user) {
+  const b = await body(request);
+  const email = String(b.email || '').trim().toLowerCase();
+  const password = String(b.password || '');
+  const role = ROLES.includes(b.role) ? b.role : 'vendeur';
+  if (!EMAIL_RE.test(email)) return fail('Email invalide.');
+  if (password.length < 12) return fail('Le mot de passe doit contenir au moins 12 caractères.');
+  const exists = await env.DB.prepare('SELECT id FROM users WHERE email=?').bind(email).first();
+  if (exists) return fail('Un compte existe déjà avec cet email.', 409);
+  const r = await env.DB.prepare('INSERT INTO users(email,password_hash,role,active) VALUES(?,?,?,1)').bind(email, await hashPassword(password), role).run();
+  await audit(env, user, 'utilisateur.créé', `${email} (${role})`);
+  return json({ id: r.meta.last_row_id, message: 'Compte créé.' }, 201);
+}
+async function updateUser(request, env, user, id) {
+  const b = await body(request);
+  const target = await env.DB.prepare('SELECT id, email FROM users WHERE id=?').bind(id).first();
+  if (!target) return fail('Utilisateur introuvable.', 404);
+  const self = String(target.id) === String(user.sub);
+  if (self && (b.active === false || (b.role !== undefined && b.role !== 'admin'))) return fail('Tu ne peux pas retirer tes propres droits.', 409);
+  if (b.active !== undefined) await env.DB.prepare('UPDATE users SET active=? WHERE id=?').bind(b.active ? 1 : 0, id).run();
+  if (b.role !== undefined) {
+    if (!ROLES.includes(b.role)) return fail('Rôle invalide.');
+    await env.DB.prepare('UPDATE users SET role=? WHERE id=?').bind(b.role, id).run();
+  }
+  if (b.password !== undefined && b.password !== '') {
+    if (String(b.password).length < 12) return fail('Le mot de passe doit contenir au moins 12 caractères.');
+    await env.DB.prepare('UPDATE users SET password_hash=? WHERE id=?').bind(await hashPassword(String(b.password)), id).run();
+  }
+  await audit(env, user, 'utilisateur.modifié', target.email);
+  return json({ message: 'Utilisateur mis à jour.' });
+}
+async function deleteUser(env, user, id) {
+  if (String(id) === String(user.sub)) return fail('Tu ne peux pas supprimer ton propre compte.', 409);
+  const target = await env.DB.prepare('SELECT email FROM users WHERE id=?').bind(id).first();
+  if (!target) return fail('Utilisateur introuvable.', 404);
+  await env.DB.prepare('DELETE FROM users WHERE id=?').bind(id).run();
+  await audit(env, user, 'utilisateur.supprimé', target.email);
+  return json({ message: 'Utilisateur supprimé.' });
+}
+async function users(request, env, user, url) {
+  const m = request.method, id = url.pathname.match(/^\/api\/users\/(\d+)$/);
+  if (url.pathname === '/api/users' && m === 'GET') return listUsers(env);
+  if (url.pathname === '/api/users' && m === 'POST') return createUser(request, env, user);
+  if (id && m === 'PATCH') return updateUser(request, env, user, id[1]);
+  if (id && m === 'DELETE') return deleteUser(env, user, id[1]);
+  return fail('Route inconnue.', 404);
+}
+async function makeRecovery(env, user) {
+  const key = makeRecoveryKey();
+  await env.DB.prepare('UPDATE users SET recovery_hash=? WHERE id=?').bind(await hashPassword(key.replace(/-/g, '')), user.sub).run();
+  await audit(env, user, 'clé de secours.générée', user.email);
+  return json({ key, message: 'Clé générée. Note-la maintenant : elle ne sera plus affichée.' }, 201);
+}
+async function resetPassword(request, env) {
+  const b = await body(request);
+  const email = String(b.email || '').trim().toLowerCase();
+  const key = String(b.recovery_key || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const password = String(b.new_password || '');
+  if (!email || !key) return fail('Email et clé de secours requis.');
+  if (password.length < 12) return fail('Le nouveau mot de passe doit contenir au moins 12 caractères.');
+  if (await isLocked(env, email)) return fail('Trop de tentatives. Réessaie dans 15 minutes.', 429);
+  const row = await env.DB.prepare('SELECT id, email, recovery_hash FROM users WHERE email=?').bind(email).first();
+  if (!row || !row.recovery_hash || !(await verifyPassword(key, row.recovery_hash))) {
+    await registerFailure(env, email);
+    return fail('Email ou clé de secours incorrect.', 401);
+  }
+  await env.DB.prepare('UPDATE users SET password_hash=?, recovery_hash=NULL WHERE id=?').bind(await hashPassword(password), row.id).run();
+  await env.DB.prepare('DELETE FROM login_attempts WHERE email=?').bind(email).run();
+  await audit(env, { email }, 'mot de passe.réinitialisé', 'clé de secours utilisée');
+  return json({ message: 'Mot de passe réinitialisé. Connecte-toi avec le nouveau.' });
+}
+
 // ---------- Routeur ----------
 async function handleApi(request, env) {
   const url = new URL(request.url), path = url.pathname, m = request.method;
   if (path === '/api/health') return json({ ok: true, app: env.APP_NAME || 'StreamCards' });
   if (path === '/api/auth/login' && m === 'POST') return login(request, env);
+  if (path === '/api/auth/reset' && m === 'POST') return resetPassword(request, env);
   const user = await authenticate(request, env);
   if (!user) return fail('Session expirée ou non autorisée. Connecte-toi.', 401);
+  const row = await env.DB.prepare('SELECT id,email,role,active FROM users WHERE id=?').bind(user.sub).first();
+  if (!row || !row.active) return fail('Compte désactivé ou introuvable. Reconnecte-toi.', 401);
+  user.role = row.role; user.email = row.email;
+  if (row.role !== 'admin') {
+    const adminOnly = path.startsWith('/api/finance') || path.startsWith('/api/expenses') || path.startsWith('/api/settings') || path === '/api/audit' || path === '/api/backup' || path.startsWith('/api/users') || path === '/api/auth/recovery-key';
+    const writes = m !== 'GET' && (path.startsWith('/api/products') || path.startsWith('/api/codes') || path.startsWith('/api/flexy/balance') || (path.startsWith('/api/customers') && m === 'DELETE'));
+    if (adminOnly || writes) return fail('Action réservée à l’administrateur.', 403);
+  }
   if (path === '/api/auth/me' && m === 'GET') return json({ user: { email: user.email, role: user.role } });
   if (path === '/api/auth/credentials' && m === 'POST') return changeCredentials(request, env, user);
+  if (path === '/api/auth/recovery-key' && m === 'POST') return makeRecovery(env, user);
   if (path === '/api/categories' && m === 'GET') return json({ categories: CATEGORIES, durations: DURATIONS, order_statuses: ORDER_STATUSES, payment_methods: PAYMENT_METHODS });
   if (path === '/api/dashboard' && m === 'GET') return dashboard(url, env);
   if (path.startsWith('/api/products')) return products(request, env, user, url);
@@ -693,6 +790,7 @@ async function handleApi(request, env) {
   if (path === '/api/flexy/history' && m === 'GET') return json(await flexyHistory(url, env));
   if (path === '/api/flexy/sale' && m === 'POST') return flexySale(request, env, user);
   if (path === '/api/flexy/balance' && m === 'POST') return flexyBalance(request, env, user);
+  if (path.startsWith('/api/users')) return users(request, env, user, url);
   if (path === '/api/settings') return settings(request, env, user);
   if (path === '/api/audit' && m === 'GET') return auditList(url, env);
   if (path === '/api/backup' && m === 'GET') return backup(env);

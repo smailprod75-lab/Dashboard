@@ -20,6 +20,7 @@ const table = (headers, rows, empty = 'Aucune donnée pour le moment.') => rows.
   : `<div class="empty">${empty}</div>`;
 
 let token = localStorage.getItem('sc_token') || '';
+let currentRole = 'admin';
 let currentPage = 'dashboard';
 let dashPeriod = 'day';
 let financeMonth = '';
@@ -31,7 +32,11 @@ let lastCustomers = [];
 
 // ---------- Session et API ----------
 function showLogin() { $('#app').classList.add('hidden'); $('#loginScreen').classList.remove('hidden'); }
+function applyRole() {
+  ['finance', 'settings'].forEach(p => { const b = document.querySelector(`[data-page="${p}"]`); if (b) b.classList.toggle('hidden', currentRole !== 'admin'); });
+}
 function showApp(email) {
+  applyRole();
   $('#loginScreen').classList.add('hidden'); $('#app').classList.remove('hidden');
   $('#userEmail').textContent = email || 'Admin';
   $('#today').textContent = new Date().toLocaleDateString('fr-DZ', { day: '2-digit', month: 'short', year: 'numeric' });
@@ -44,7 +49,7 @@ async function api(path, opts = {}) {
   const res = await fetch('/api' + path, { ...opts, headers });
   let data = {};
   try { data = await res.json(); } catch {}
-  if (res.status === 401 && path !== '/auth/login' && path !== '/auth/credentials') { logout(); throw new Error('Session expirée. Reconnecte-toi.'); }
+  if (res.status === 401 && path !== '/auth/login' && path !== '/auth/credentials' && path !== '/auth/reset') { logout(); throw new Error('Session expirée. Reconnecte-toi.'); }
   if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
   return data;
 }
@@ -55,12 +60,21 @@ $('#loginForm').addEventListener('submit', async e => {
   e.preventDefault(); $('#loginError').textContent = '';
   try {
     const data = await api('/auth/login', { method: 'POST', body: JSON.stringify({ email: $('#loginEmail').value, password: $('#loginPassword').value }) });
-    token = data.token; localStorage.setItem('sc_token', token);
+    token = data.token; localStorage.setItem('sc_token', token); currentRole = data.user.role;
     $('#loginPassword').value = '';
     await loadMeta(); showApp(data.user.email);
   } catch (err) { $('#loginError').textContent = err.message; }
 });
 $('#logout').addEventListener('click', logout);
+$('#forgotBtn').addEventListener('click', () => { $('#loginForm').classList.add('hidden'); $('#resetForm').classList.remove('hidden'); $('#loginError').textContent = ''; });
+$('#backToLogin').addEventListener('click', () => { $('#resetForm').classList.add('hidden'); $('#loginForm').classList.remove('hidden'); $('#loginError').textContent = ''; });
+$('#resetForm').addEventListener('submit', async e => {
+  e.preventDefault(); $('#loginError').textContent = '';
+  try {
+    const r = await api('/auth/reset', { method: 'POST', body: JSON.stringify({ email: $('#resetEmail').value, recovery_key: $('#resetKey').value, new_password: $('#resetPassword').value }) });
+    toast(r.message); $('#resetForm').reset(); $('#backToLogin').click();
+  } catch (err) { $('#loginError').textContent = err.message; }
+});
 $('#nav').addEventListener('click', e => { const b = e.target.closest('[data-page]'); if (b) navigate(b.dataset.page); });
 
 // ---------- Fermeture des fenêtres ----------
@@ -847,11 +861,62 @@ async function renderSettings(root) {
     catch (err) { toast(err.message); }
   };
   $('#backup').onclick = downloadBackup;
+  await renderTeam(root);
+}
+
+async function renderTeam(root) {
+  if (currentRole !== 'admin') return;
+  const list = await api('/users');
+  root.insertAdjacentHTML('beforeend', `
+  <div class="panel" style="margin-top:18px">
+    <div class="panel-head"><div><h2>Équipe</h2><p>Un vendeur crée commandes et clients, sans accès aux finances ni aux paramètres.</p></div>
+      <button class="primary" id="addUser">＋ Ajouter un compte</button></div>
+    ${table(['Email', 'Rôle', 'État', 'Actions'], list.map(u => `<tr>
+      <td><b>${esc(u.email)}</b></td>
+      <td>${u.role === 'admin' ? 'Administrateur' : 'Vendeur'}</td>
+      <td>${u.active ? '<span class="badge active">Actif</span>' : '<span class="badge cancelled">Désactivé</span>'}</td>
+      <td class="actions">
+        <button class="secondary" data-upw="${u.id}">Mot de passe</button>
+        <button class="secondary" data-urole="${u.id}" data-role="${u.role}">${u.role === 'admin' ? 'Passer vendeur' : 'Passer admin'}</button>
+        <button class="secondary" data-uactive="${u.id}" data-active="${u.active}">${u.active ? 'Désactiver' : 'Activer'}</button>
+        <button class="danger" data-udel="${u.id}">Supprimer</button></td></tr>`), 'Aucun compte.')}
+  </div>
+  <div class="panel" style="margin-top:18px">
+    <div class="panel-head"><div><h2>Clé de secours</h2><p>Permet de réinitialiser ton mot de passe depuis l’écran de connexion. Elle ne s’affiche qu’une fois.</p></div>
+      <button class="secondary" id="genKey">Générer une clé</button></div>
+    <div id="keyBox"></div>
+  </div>`);
+  const act = async fn => { try { await fn(); } catch (e) { toast(e.message); } };
+  root.querySelector('#addUser').onclick = () => openModal('Ajouter un compte', `
+    <label class="field">Email<input name="email" type="email" required></label>
+    <label class="field">Mot de passe (12 caractères minimum)<input name="password" type="password" minlength="12" required autocomplete="new-password"></label>
+    <label class="field">Rôle<select name="role"><option value="vendeur">Vendeur</option><option value="admin">Administrateur</option></select></label>`,
+    async data => { await api('/users', { method: 'POST', body: JSON.stringify(data) }); toast('Compte créé.'); navigate('settings'); });
+  root.querySelectorAll('[data-upw]').forEach(b => b.onclick = () => openModal('Nouveau mot de passe', `
+    <label class="field">Mot de passe (12 caractères minimum)<input name="password" type="password" minlength="12" required autocomplete="new-password"></label>`,
+    async data => { await api('/users/' + b.dataset.upw, { method: 'PATCH', body: JSON.stringify({ password: data.password }) }); toast('Mot de passe modifié.'); }));
+  root.querySelectorAll('[data-urole]').forEach(b => b.onclick = () => act(async () => {
+    await api('/users/' + b.dataset.urole, { method: 'PATCH', body: JSON.stringify({ role: b.dataset.role === 'admin' ? 'vendeur' : 'admin' }) });
+    toast('Rôle modifié.'); navigate('settings');
+  }));
+  root.querySelectorAll('[data-uactive]').forEach(b => b.onclick = () => act(async () => {
+    await api('/users/' + b.dataset.uactive, { method: 'PATCH', body: JSON.stringify({ active: b.dataset.active !== '1' }) });
+    toast('Compte mis à jour.'); navigate('settings');
+  }));
+  root.querySelectorAll('[data-udel]').forEach(b => b.onclick = () => act(async () => {
+    if (!confirm('Supprimer ce compte ?')) return;
+    await api('/users/' + b.dataset.udel, { method: 'DELETE' });
+    toast('Compte supprimé.'); navigate('settings');
+  }));
+  root.querySelector('#genKey').onclick = () => act(async () => {
+    const r = await api('/auth/recovery-key', { method: 'POST' });
+    root.querySelector('#keyBox').innerHTML = `<p>Clé : <code>${esc(r.key)}</code></p><p class="muted">Note-la maintenant. Elle ne sera plus affichée, et une nouvelle clé remplace l’ancienne.</p>`;
+  });
 }
 
 // ---------- Démarrage ----------
 (async () => {
   if (!token) return showLogin();
-  try { const me = await api('/auth/me'); await loadMeta(); showApp(me.user.email); }
+  try { const me = await api('/auth/me'); currentRole = me.user.role; await loadMeta(); showApp(me.user.email); }
   catch { logout(); }
 })();
