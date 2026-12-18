@@ -382,9 +382,15 @@ function customerModal(c) {
 }
 async function customerHistory(id) {
   const h = await api(`/customers/${id}/history`);
+  const prods = await api('/products');
+  const sellable = new Set(prods.filter(p => p.active && p.category !== 'Flexy').map(p => String(p.id)));
   openModal('Historique · ' + h.customer.name, `
     <p><b>Total payé :</b> ${money(h.total_spent)}</p>
-    ${table(['N°', 'Produit', 'Montant', 'Statut', 'Date'], h.orders.map(o => `<tr><td>#${o.id}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${badge(o.status)}</td><td>${when(o.created_at)}</td></tr>`), 'Aucune commande.')}`, null);
+    ${table(['N°', 'Produit', 'Montant', 'Statut', 'Date', ''], h.orders.map(o => `<tr><td>#${o.id}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${badge(o.status)}</td><td>${when(o.created_at)}</td><td>${sellable.has(String(o.product_id)) ? `<button class="secondary" data-renew="${o.product_id}">Renouveler</button>` : ''}</td></tr>`), 'Aucune commande.')}`, null);
+  document.querySelectorAll('[data-renew]').forEach(b => b.onclick = () => {
+    $('#modal').close();
+    setTimeout(() => orderModal({ customer_id: h.customer.id, product_id: b.dataset.renew }), 0);
+  });
 }
 
 // ---------- Commandes ----------
@@ -498,12 +504,12 @@ function refundModal(id, amount) {
       toast('Remboursement enregistré.'); navigate('orders');
     });
 }
-async function orderModal() {
+async function orderModal(pre = {}) {
   const [customers, products] = await Promise.all([api('/customers'), api('/products')]);
   const active = products.filter(p => p.active && p.category !== 'Flexy');
   openModal('Nouvelle commande', `
-    <label class="field">Client<select name="customer_id" required>${customers.map(c => `<option value="${c.id}">${esc(c.name)} ${esc(c.phone || '')}</option>`).join('')}</select></label>
-    <label class="field">Produit<select name="product_id" required>${active.map(p => `<option value="${p.id}" data-price="${p.price}">${esc(p.name)} · ${money(p.price)} (${p.requires_code === 0 ? 'recharge' : 'stock ' + p.stock})</option>`).join('')}</select></label>
+    <label class="field">Client<select name="customer_id" required>${customers.map(c => `<option value="${c.id}" ${String(c.id) === String(pre.customer_id) ? 'selected' : ''}>${esc(c.name)} ${esc(c.phone || '')}</option>`).join('')}</select></label>
+    <label class="field">Produit<select name="product_id" required>${active.map(p => `<option value="${p.id}" data-price="${p.price}" ${String(p.id) === String(pre.product_id) ? 'selected' : ''}>${esc(p.name)} · ${money(p.price)} (${p.requires_code === 0 ? 'recharge' : 'stock ' + p.stock})</option>`).join('')}</select></label>
     <div class="grid-2">
       <label class="field">Remise (DA)<input name="discount" type="number" min="0" value="0"></label>
       <label class="field">Paiement<select name="payment_method">${opt(meta.payment_methods, 'manual', x => PAYMENTS[x])}</select></label>

@@ -376,7 +376,7 @@ async function customers(request, env, user, url) {
   if (hist && m === 'GET') {
     const c = await env.DB.prepare('SELECT * FROM customers WHERE id=?').bind(hist[1]).first();
     if (!c) return fail('Client introuvable.', 404);
-    const orders = await env.DB.prepare('SELECT o.id, o.amount, o.status, o.payment_method, o.created_at, p.name product FROM orders o JOIN products p ON p.id=o.product_id WHERE o.customer_id=? ORDER BY o.id DESC').bind(c.id).all();
+    const orders = await env.DB.prepare('SELECT o.id, o.product_id, o.amount, o.status, o.payment_method, o.created_at, p.name product FROM orders o JOIN products p ON p.id=o.product_id WHERE o.customer_id=? ORDER BY o.id DESC').bind(c.id).all();
     const total = orders.results.filter(o => o.status === 'paid').reduce((n, o) => n + Number(o.amount || 0), 0);
     return json({ customer: c, orders: orders.results, total_spent: total });
   }
