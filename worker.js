@@ -150,7 +150,7 @@ async function dashboard(url, env, user) {
   }
   const dset = await getSettings(env);
   const expDays = Math.min(Math.max(Number(dset.alerte_expiration_jours) || 7, 1), 365);
-  const expiring = await env.DB.prepare(`SELECT c.id, p.name product, p.duration, c.expires_at, c.status, cu.name customer
+  const expiring = await env.DB.prepare(`SELECT c.id, p.name product, p.duration, c.expires_at, c.status, cu.name customer, cu.phone
     FROM access_codes c JOIN products p ON p.id=c.product_id
     LEFT JOIN orders o ON o.code_id=c.id AND o.status<>'cancelled'
     LEFT JOIN customers cu ON cu.id=o.customer_id

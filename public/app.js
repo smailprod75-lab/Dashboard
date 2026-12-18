@@ -148,7 +148,14 @@ async function renderDashboard(root) {
   const thr = d.stock_threshold ?? 5;
   const low = allProducts.filter(p => p.active && p.requires_code !== 0 && p.stock < thr);
   const alert = low.length && currentRole === 'admin' ? `<div style="background:#382b13;color:#f7c45d;border:1px solid #6b4f1d;border-radius:12px;padding:12px 16px;margin-bottom:18px">⚠ Stock bas : ${low.map(p => `${esc(p.name)} ${esc(p.duration)} (${p.stock})`).join(' · ')}</div>` : '';
-  const expAlert = (d.expiring || []).length ? `<div style="background:#2a2442;color:#c9bdff;border:1px solid #4a3f7a;border-radius:12px;padding:12px 16px;margin-bottom:18px">⏳ Codes qui expirent dans les ${d.expiry_days ?? 7} jours : <b>${d.expiring.length}</b><br>${d.expiring.slice(0, 5).map(c => `${esc(c.product)} ${esc(c.duration)} · ${c.status === 'sold' ? esc(c.customer || 'client inconnu') : 'disponible'} · ${esc(c.expires_at)}`).join('<br>')}</div>` : '';
+  const waNum = p => { let x = String(p || '').replace(/\D/g, ''); if (x.startsWith('00')) x = x.slice(2); if (x.startsWith('0')) x = '213' + x.slice(1); return x.length >= 10 ? x : ''; };
+  const waLink = c => {
+    const num = waNum(c.phone);
+    if (!num || c.status !== 'sold') return '';
+    const msg = `Bonjour ${c.customer || ''}, votre abonnement ${c.product} ${c.duration} expire le ${c.expires_at}. Souhaitez-vous le renouveler ?`;
+    return ` · <a href="https://wa.me/${num}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener" style="color:#065f46;font-weight:700">WhatsApp</a>`;
+  };
+  const expAlert = (d.expiring || []).length ? `<div style="background:#f5f3ff;color:#4c1d95;border:1px solid #ddd6fe;border-radius:12px;padding:12px 16px;margin-bottom:18px">⏳ Codes qui expirent dans les ${d.expiry_days ?? 7} jours : <b>${d.expiring.length}</b><br>${d.expiring.slice(0, 5).map(c => `${esc(c.product)} ${esc(c.duration)} · ${c.status === 'sold' ? esc(c.customer || 'client inconnu') : 'disponible'} · ${esc(c.expires_at)}${waLink(c)}`).join('<br>')}</div>` : '';
   const periods = { day: 'Jour', week: 'Semaine', month: 'Mois' };
   const tabs = Object.entries(periods).map(([k, v]) => `<button class="tab ${k === dashPeriod ? 'active' : ''}" data-period="${k}">${v}</button>`).join('');
   const top = (d.top || []).map((p, i) => `<li><span class="rank">${i + 1}</span><div><b>${esc(p.name)}</b><small>${p.count} vente(s)</small></div><strong>${money(p.revenue)}</strong></li>`).join('') || '<div class="empty">Aucune vente pour le moment.</div>';
