@@ -127,7 +127,7 @@ async function dashboard(url, env) {
     env.DB.prepare("SELECT COUNT(*) count FROM orders WHERE status='pending'").first(),
     env.DB.prepare("SELECT COUNT(*) count FROM access_codes WHERE status='available'").first(),
     env.DB.prepare('SELECT o.id,o.amount,o.status,o.created_at,c.name customer,p.name product FROM orders o JOIN customers c ON c.id=o.customer_id JOIN products p ON p.id=o.product_id ORDER BY o.id DESC LIMIT 8').all(),
-    env.DB.prepare("SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available') stock FROM products p ORDER BY p.id DESC LIMIT 6").all(),
+    env.DB.prepare("SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available' AND (c.expires_at IS NULL OR c.expires_at >= date('now'))) stock FROM products p ORDER BY p.id DESC LIMIT 6").all(),
     env.DB.prepare("SELECT p.name, COUNT(o.id) count, COALESCE(SUM(o.amount),0) revenue FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' GROUP BY p.id ORDER BY count DESC, revenue DESC LIMIT 5").all()
   ]);
   const labels = bucketLabels(period);

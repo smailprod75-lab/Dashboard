@@ -133,7 +133,7 @@ async function renderDashboard(root) {
   const tabs = Object.entries(periods).map(([k, v]) => `<button class="tab ${k === dashPeriod ? 'active' : ''}" data-period="${k}">${v}</button>`).join('');
   const top = (d.top || []).map((p, i) => `<li><span class="rank">${i + 1}</span><div><b>${esc(p.name)}</b><small>${p.count} vente(s)</small></div><strong>${money(p.revenue)}</strong></li>`).join('') || '<div class="empty">Aucune vente pour le moment.</div>';
   const recent = table(['Client', 'Produit', 'Montant', 'Statut'], (d.recent || []).map(o => `<tr><td>${esc(o.customer)}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${badge(o.status)}</td></tr>`));
-  const products = (d.products || []).map(p => `<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)}</p><div class="product-price">${money(p.price)}</div><span class="stock-pill">${p.stock} code(s) disponible(s)</span></article>`).join('') || '<div class="empty">Ajoute ton premier produit.</div>';
+  const products = (d.products || []).map(p => `<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)}</p><div class="product-price">${money(p.price)}</div><span class="stock-pill">${p.requires_code === 0 ? 'Recharge' : p.stock + ' code(s) disponible(s)'}</span></article>`).join('') || '<div class="empty">Ajoute ton premier produit.</div>';
   root.innerHTML = `
   ${alert}${expAlert}
   <div class="stats">
