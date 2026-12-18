@@ -6,7 +6,7 @@ const DURATIONS = ['1 mois', '3 mois', '6 mois', '12 mois', 'Sans durée'];
 const ORDER_STATUSES = ['pending', 'paid', 'cancelled', 'refunded'];
 const ORDER_TRANSITIONS = { pending: ['paid', 'cancelled'], paid: ['refunded'], cancelled: [], refunded: [] };
 const PAYMENT_METHODS = ['manual', 'baridimob', 'virement', 'autre'];
-const SETTINGS_DEFAULTS = { shop_name: 'StreamCards', shop_address: '', shop_phone: '', shop_email: '', currency: 'DA', invoice_footer: 'Merci de votre confiance.', bal_mobilis: '0', bal_djezzy: '0', bal_ooredoo: '0', com_mobilis: '0', com_djezzy: '0', com_ooredoo: '0', seuil_stock: '5', alerte_expiration_jours: '7', rappel_sauvegarde_jours: '7' };
+const SETTINGS_DEFAULTS = { shop_name: 'StreamCards', shop_address: '', shop_phone: '', shop_email: '', currency: 'DA', invoice_footer: 'Merci de votre confiance.', bal_mobilis: '0', bal_djezzy: '0', bal_ooredoo: '0', com_mobilis: '0', com_djezzy: '0', com_ooredoo: '0', seuil_stock: '5', alerte_expiration_jours: '7', rappel_sauvegarde_jours: '7', perm_pay: '1', perm_customers: '1', perm_refund: '0', perm_profit: '0', perm_products: '1', perm_codes: '1', perm_flexy: '1' };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
@@ -169,7 +169,7 @@ async function dashboard(url, env, user) {
   out.backup_days = Number(sset.rappel_sauvegarde_jours) || 7;
   const lastBk = await env.DB.prepare("SELECT value FROM shop_settings WHERE key='last_backup'").first();
   out.last_backup = lastBk ? lastBk.value : null;
-  if (user.role !== 'admin') { delete out.totalProfit; delete out.chart.profit; delete out.last_backup; if (out.flexy) delete out.flexy.profit; }
+  if (user.role !== 'admin') { delete out.last_backup; const pm = await permsFor(env, user); if (!pm.profit) { delete out.totalProfit; delete out.chart.profit; if (out.flexy) delete out.flexy.profit; } }
   return json(out);
 }
 
@@ -196,7 +196,7 @@ async function products(request, env, user, url) {
       (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available' AND (c.expires_at IS NULL OR c.expires_at >= date('now'))) stock,
       (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='sold') sold
       FROM products p ORDER BY p.id DESC`).all();
-    if (user.role !== 'admin') return json(rows.results.map(({ purchase_price, ...p }) => p));
+    if (user.role !== 'admin' && !(await permsFor(env, user)).profit) return json(rows.results.map(({ purchase_price, ...p }) => p));
     return json(rows.results);
   }
   if (path === '/api/products' && m === 'POST') {
@@ -356,6 +356,7 @@ function customerInput(b) {
 }
 async function customers(request, env, user, url) {
   const m = request.method, path = url.pathname, id = path.match(/^\/api\/customers\/(\d+)$/), hist = path.match(/^\/api\/customers\/(\d+)\/history$/);
+  if (user.role !== 'admin' && m !== 'GET' && m !== 'DELETE' && !(await permsFor(env, user)).customers) return fail('Action non autorisée pour ton compte.', 403);
   if (path === '/api/customers' && m === 'GET') {
     const q = `%${(url.searchParams.get('q') || '').trim()}%`;
     const rows = await env.DB.prepare(`SELECT c.*,
@@ -452,7 +453,7 @@ async function orders(request, env, user, url) {
   }
   if (status && m === 'PATCH') {
     const b = await body(request), target = String(b.status || '');
-    if (user.role !== 'admin' && target !== 'paid') return fail('Action réservée à l’administrateur.', 403);
+    if (user.role !== 'admin') { const pm = await permsFor(env, user); if (target === 'paid' ? !pm.pay : !pm.refund) return fail('Action non autorisée pour ton compte. Demande à l’administrateur.', 403); }
     if (!ORDER_STATUSES.includes(target)) return fail('Statut invalide.');
     const o = await env.DB.prepare('SELECT * FROM orders WHERE id=?').bind(status[1]).first();
     if (!o) return fail('Commande introuvable.', 404);
@@ -576,6 +577,7 @@ async function settings(request, env, user) {
   if (request.method === 'PUT') {
     const b = await body(request);
     if (b.seuil_stock !== undefined && !(Number.isInteger(Number(b.seuil_stock)) && Number(b.seuil_stock) >= 0)) return fail('Seuil de stock invalide : nombre entier, 0 ou plus (0 désactive l’alerte).');
+    if (Object.keys(b).some(k => k.startsWith('perm_') && !['0', '1'].includes(String(b[k])))) return fail('Valeur de permission invalide.');
     const inRange = (v, max) => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= max;
     if (b.alerte_expiration_jours !== undefined && !inRange(b.alerte_expiration_jours, 365)) return fail('Délai d’alerte d’expiration : entre 1 et 365 jours.');
     if (b.rappel_sauvegarde_jours !== undefined && !inRange(b.rappel_sauvegarde_jours, 365)) return fail('Délai de rappel de sauvegarde : entre 1 et 365 jours.');
@@ -780,6 +782,14 @@ async function resetPassword(request, env) {
   return json({ message: 'Mot de passe réinitialisé. Connecte-toi avec le nouveau.' });
 }
 
+// ---------- Permissions du vendeur ----------
+const PERM_DEFAULTS = { pay: true, customers: true, refund: false, profit: false, products: true, codes: true, flexy: true };
+async function permsFor(env, user) {
+  if (user && user.role === 'admin') return Object.fromEntries(Object.keys(PERM_DEFAULTS).map(k => [k, true]));
+  const s = await getSettings(env);
+  return Object.fromEntries(Object.keys(PERM_DEFAULTS).map(k => [k, s[`perm_${k}`] !== undefined ? s[`perm_${k}`] === '1' : PERM_DEFAULTS[k]]));
+}
+
 // ---------- Routeur ----------
 async function handleApi(request, env) {
   const url = new URL(request.url), path = url.pathname, m = request.method;
@@ -800,6 +810,9 @@ async function handleApi(request, env) {
   if (path === '/api/auth/credentials' && m === 'POST') return changeCredentials(request, env, user);
   if (path === '/api/auth/recovery-key' && m === 'POST') return makeRecovery(env, user);
   if (path === '/api/categories' && m === 'GET') return json({ categories: CATEGORIES, durations: DURATIONS, order_statuses: ORDER_STATUSES, payment_methods: PAYMENT_METHODS });
+  if (path === '/api/permissions' && m === 'GET') return json(await permsFor(env, user));
+  const pm0 = await permsFor(env, user);
+  if (user.role !== 'admin' && ((!pm0.products && path.startsWith('/api/products') && m === 'GET') || (!pm0.codes && path.startsWith('/api/codes') && m === 'GET') || (!pm0.flexy && path.startsWith('/api/flexy')))) return fail('Action non autorisée pour ton compte.', 403);
   if (path === '/api/dashboard' && m === 'GET') return dashboard(url, env, user);
   if (path.startsWith('/api/products')) return products(request, env, user, url);
   if (path.startsWith('/api/codes')) return codes(request, env, user, url);

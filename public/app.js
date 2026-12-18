@@ -21,6 +21,7 @@ const table = (headers, rows, empty = 'Aucune donnée pour le moment.') => rows.
 
 let token = localStorage.getItem('sc_token') || '';
 let currentRole = 'admin';
+let perms = {};
 let currentPage = 'dashboard';
 let dashPeriod = 'day';
 let financeMonth = '';
@@ -35,6 +36,7 @@ function showLogin() { $('#app').classList.add('hidden'); $('#loginScreen').clas
 function applyRole() {
   document.querySelector('.top-user small').textContent = currentRole === 'admin' ? 'Administrateur' : 'Vendeur';
   document.querySelector('.eyebrow').textContent = currentRole === 'admin' ? 'ESPACE ADMINISTRATEUR' : 'ESPACE VENDEUR';
+  if (currentRole !== 'admin') [['codes', perms.codes], ['products', perms.products], ['flexy', perms.flexy], ['flexy-historique', perms.flexy]].forEach(([p, ok]) => { const b = document.querySelector(`[data-page="${p}"]`); if (b) b.classList.toggle('hidden', !ok); });
   ['finance', 'settings'].forEach(p => { const b = document.querySelector(`[data-page="${p}"]`); if (b) b.classList.toggle('hidden', currentRole !== 'admin'); });
 }
 function showApp(email) {
@@ -55,7 +57,7 @@ async function api(path, opts = {}) {
   if (!res.ok) throw new Error(data.error || `Erreur ${res.status}`);
   return data;
 }
-async function loadMeta() { meta = await api('/categories'); }
+async function loadMeta() { meta = await api('/categories'); perms = await api('/permissions'); }
 function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('show'), 3000); }
 
 $('#loginForm').addEventListener('submit', async e => {
@@ -167,14 +169,14 @@ async function renderDashboard(root) {
   ${alert}${expAlert}${backupAlert}
   <div class="stats">
     ${statCard('Chiffre d’affaires hors Flexy', money(d.totalRevenue), 'Commandes payées', '💰')}
-    ${currentRole === 'admin' ? statCard('Bénéfice hors Flexy', money(d.totalProfit), 'Après prix d’achat', '📈') : ''}
+    ${perms.profit ? statCard('Bénéfice hors Flexy', money(d.totalProfit), 'Après prix d’achat', '📈') : ''}
     ${statCard('Nombre de ventes', d.totalSales, `Aujourd’hui : ${d.today.count} · ${money(d.today.revenue)}`, '🛒')}
     ${statCard('Clients', d.customers, `${d.pending} commande(s) en attente`, '♙')}
   </div>
   <div class="stats">
     ${statCard('Flexy : recharges', d.flexy.count, 'Recharges payées', '⚡')}
     ${statCard('Flexy : encaissé', money(d.flexy.revenue), 'Mobilis, Djezzy, Ooredoo', '📶')}
-    ${currentRole === 'admin' ? statCard('Flexy : bénéfice', money(d.flexy.profit), 'Commissions et prix d’achat', '📈') : ''}
+    ${perms.profit ? statCard('Flexy : bénéfice', money(d.flexy.profit), 'Commissions et prix d’achat', '📈') : ''}
   </div>
   <div class="dashboard-grid">
     <div class="panel">
@@ -224,8 +226,8 @@ async function renderProducts(root) {
   const rows = list => list.map(p => `<tr>
     <td><b>${esc(p.name)}</b><br>${muted(p.description || '')}</td>
     <td>${esc(p.category)}</td><td>${esc(p.duration)}</td>
-    <td><b>${money(p.price)}</b>${currentRole === 'admin' ? '<br>' + muted('achat ' + money(p.purchase_price)) : ''}</td>
-    <td>${currentRole === 'admin' ? money(p.price - p.purchase_price) : '—'}</td>
+    <td><b>${money(p.price)}</b>${perms.profit ? '<br>' + muted('achat ' + money(p.purchase_price)) : ''}</td>
+    <td>${perms.profit ? money(p.price - p.purchase_price) : '—'}</td>
     <td>${p.requires_code === 0 ? 'Recharge' : p.stock}<br>${muted(p.sold + ' vendu(s)')}</td>
     <td>${p.active ? '<span class="badge active">Actif</span>' : '<span class="badge cancelled">Inactif</span>'}</td>
     <td class="actions"><button class="secondary" data-edit="${p.id}">Modifier</button>
@@ -464,8 +466,9 @@ async function flexyModal() {
 const setStatus = (id, body) => api(`/orders/${id}/status`, { method: 'PATCH', body: JSON.stringify(body) });
 function orderActions(o) {
   const b = [`<button class="secondary" data-detail="${o.id}">Détails</button>`, `<button class="secondary" data-print="${o.id}">Facture</button>`, `<button class="secondary" data-ticket="${o.id}">Ticket</button>`];
-  if (o.status === 'pending') b.push(`<button class="primary" data-paid="${o.id}">Valider</button>`, `<button class="danger" data-cancel="${o.id}">Annuler</button>`);
-  if (o.status === 'paid') b.push(`<button class="danger" data-refund="${o.id}" data-amount="${o.amount}">Rembourser</button>`);
+  if (o.status === 'pending' && perms.pay) b.push(`<button class="primary" data-paid="${o.id}">Valider</button>`);
+  if (o.status === 'pending' && perms.refund) b.push(`<button class="danger" data-cancel="${o.id}">Annuler</button>`);
+  if (o.status === 'paid' && perms.refund) b.push(`<button class="danger" data-refund="${o.id}" data-amount="${o.amount}">Rembourser</button>`);
   return b.join(' ');
 }
 async function renderOrders(root) {
@@ -884,6 +887,7 @@ async function renderSettings(root) {
   };
   $('#backup').onclick = downloadBackup;
   await renderTeam(root);
+  await renderPermissions(root);
   await renderJournal(root);
 }
 
@@ -958,6 +962,27 @@ async function renderJournal(root) {
   box.querySelector('#jq').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
   ['#ju', '#jfrom', '#jto'].forEach(sel => box.querySelector(sel).onchange = load);
   await load();
+}
+
+async function renderPermissions(root) {
+  if (currentRole !== 'admin') return;
+  const s = await api('/settings');
+  const items = [['perm_pay', 'Valider les paiements des commandes en attente'], ['perm_customers', 'Ajouter et modifier les clients'], ['perm_refund', 'Annuler et rembourser les commandes'], ['perm_profit', 'Voir le bénéfice, les prix d’achat et les marges'], ['perm_products', 'Voir la liste des produits'], ['perm_codes', 'Voir les codes et le stock'], ['perm_flexy', 'Utiliser Flexy et son historique']];
+  root.insertAdjacentHTML('beforeend', `
+  <div class="panel" style="margin-top:18px">
+    <div class="panel-head"><div><h2>Permissions du vendeur</h2><p>Coche ce que le vendeur peut faire. L’administrateur garde tous les droits. Le vendeur doit se reconnecter pour appliquer un changement.</p></div></div>
+    <form id="permForm">
+      ${items.map(([k, label]) => `<label class="check"><input type="checkbox" name="${k}" ${s[k] === '1' ? 'checked' : ''}> ${esc(label)}</label>`).join('')}
+      <button class="primary" type="submit" style="margin-top:12px">Enregistrer les permissions</button>
+    </form>
+  </div>`);
+  root.querySelector('#permForm').onsubmit = async e => {
+    e.preventDefault();
+    const body = {};
+    items.forEach(([k]) => { body[k] = e.target.querySelector(`[name=${k}]`).checked ? '1' : '0'; });
+    try { await api('/settings', { method: 'PUT', body: JSON.stringify(body) }); toast('Permissions enregistrées.'); }
+    catch (err) { toast(err.message); }
+  };
 }
 
 // ---------- Démarrage ----------
