@@ -161,7 +161,9 @@ async function dashboard(url, env, user) {
     recent: recent.results, products: products.results, top: top.results, expiring: expiring.results, flexy,
     chart: { period, labels, revenue: labels.map(k => series[k].revenue), count: labels.map(k => series[k].count), profit: labels.map(k => series[k].profit) }
   };
-  if (user.role !== 'admin') { delete out.totalProfit; delete out.chart.profit; if (out.flexy) delete out.flexy.profit; }
+  const lastBk = await env.DB.prepare("SELECT value FROM shop_settings WHERE key='last_backup'").first();
+  out.last_backup = lastBk ? lastBk.value : null;
+  if (user.role !== 'admin') { delete out.totalProfit; delete out.chart.profit; delete out.last_backup; if (out.flexy) delete out.flexy.profit; }
   return json(out);
 }
 
@@ -584,10 +586,12 @@ async function auditList(url, env) {
   const rows = await env.DB.prepare(`SELECT * FROM audit_log WHERE (action LIKE ? OR detail LIKE ?) AND (? = '' OR user_email = ?) AND date(created_at) BETWEEN ? AND ? ORDER BY id DESC LIMIT ?`).bind(q, q, who, who, from, to, limit).all();
   return json(rows.results);
 }
-async function backup(env) {
+async function backup(env, user) {
   const tables = ['products', 'customers', 'orders', 'access_codes', 'expenses', 'shop_settings', 'audit_log'];
   const out = { created_at: new Date().toISOString() };
   for (const t of tables) out[t] = (await env.DB.prepare(`SELECT * FROM ${t}`).all()).results;
+  await setSetting(env, 'last_backup', new Date().toISOString());
+  await audit(env, user, 'sauvegarde', out.created_at);
   return new Response(JSON.stringify(out, null, 2), { headers: { 'content-type': 'application/json; charset=utf-8', 'content-disposition': `attachment; filename="streamcards-sauvegarde-${out.created_at.slice(0, 10)}.json"`, 'cache-control': 'no-store' } });
 }
 
@@ -804,7 +808,7 @@ async function handleApi(request, env) {
   if (path.startsWith('/api/users')) return users(request, env, user, url);
   if (path === '/api/settings') return settings(request, env, user);
   if (path === '/api/audit' && m === 'GET') return auditList(url, env);
-  if (path === '/api/backup' && m === 'GET') return backup(env);
+  if (path === '/api/backup' && m === 'GET') return backup(env, user);
   return fail('Route inconnue.', 404);
 }
 

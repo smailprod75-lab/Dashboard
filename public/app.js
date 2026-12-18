@@ -153,8 +153,10 @@ async function renderDashboard(root) {
   const top = (d.top || []).map((p, i) => `<li><span class="rank">${i + 1}</span><div><b>${esc(p.name)}</b><small>${p.count} vente(s)</small></div><strong>${money(p.revenue)}</strong></li>`).join('') || '<div class="empty">Aucune vente pour le moment.</div>';
   const recent = table(['Client', 'Produit', 'Montant', 'Statut'], (d.recent || []).map(o => `<tr><td>${esc(o.customer)}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${badge(o.status)}</td></tr>`));
   const products = (d.products || []).filter(p => p.category !== 'Flexy').map(p => `<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)}</p><div class="product-price">${money(p.price)}</div><span class="stock-pill">${p.requires_code === 0 ? 'Recharge' : p.stock + ' code(s) disponible(s)'}</span></article>`).join('') || '<div class="empty">Ajoute ton premier produit.</div>';
+  const bkDays = d.last_backup ? Math.floor((Date.now() - new Date(d.last_backup).getTime()) / 86400000) : null;
+  const backupAlert = currentRole === 'admin' && (bkDays === null || bkDays >= 7) ? `<div style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:12px;padding:12px 16px;margin-bottom:18px">💾 Sauvegarde recommandée : ${bkDays === null ? 'aucune sauvegarde enregistrée' : `dernière sauvegarde il y a ${bkDays} jour(s)`}. <button class="link-button" data-go="settings">Sauvegarder</button></div>` : '';
   root.innerHTML = `
-  ${alert}${expAlert}
+  ${alert}${expAlert}${backupAlert}
   <div class="stats">
     ${statCard('Chiffre d’affaires hors Flexy', money(d.totalRevenue), 'Commandes payées', '💰')}
     ${currentRole === 'admin' ? statCard('Bénéfice hors Flexy', money(d.totalProfit), 'Après prix d’achat', '📈') : ''}
