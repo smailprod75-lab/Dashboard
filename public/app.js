@@ -139,10 +139,15 @@ async function renderDashboard(root) {
   root.innerHTML = `
   ${alert}${expAlert}
   <div class="stats">
-    ${statCard('Chiffre d’affaires total', money(d.totalRevenue), 'Commandes payées', '💰')}
-    ${statCard('Bénéfice estimé', money(d.totalProfit), 'Après prix d’achat', '📈')}
+    ${statCard('Chiffre d’affaires hors Flexy', money(d.totalRevenue), 'Commandes payées', '💰')}
+    ${statCard('Bénéfice hors Flexy', money(d.totalProfit), 'Après prix d’achat', '📈')}
     ${statCard('Nombre de ventes', d.totalSales, `Aujourd’hui : ${d.today.count} · ${money(d.today.revenue)}`, '🛒')}
     ${statCard('Clients', d.customers, `${d.pending} commande(s) en attente`, '♙')}
+  </div>
+  <div class="stats">
+    ${statCard('Flexy : recharges', d.flexy.count, 'Recharges payées', '⚡')}
+    ${statCard('Flexy : encaissé', money(d.flexy.revenue), 'Mobilis, Djezzy, Ooredoo', '📶')}
+    ${statCard('Flexy : bénéfice', money(d.flexy.profit), 'Commissions et prix d’achat', '📈')}
   </div>
   <div class="dashboard-grid">
     <div class="panel">
@@ -752,6 +757,14 @@ async function renderFinance(root) {
     ${statCard('Coût des codes', money(f.cost_of_codes), 'Prix d’achat des ventes', '🏷')}
     ${statCard('Bénéfice réel', money(f.profit), `Dépenses : ${money(f.expenses)}`, '📈')}
   </div>
+  <div class="panel" style="margin-top:18px"><div class="panel-head"><div><h2>Flexy (calculé à part)</h2><p>Recharges opérateurs, sans mélange avec le reste</p></div></div>
+    <div class="stats" style="margin-bottom:0">
+      ${statCard('Ventes Flexy', money(f.flexy.sales), `${f.flexy.sales_count} vente(s)`, '⚡')}
+      ${statCard('Remboursements Flexy', money(f.flexy.refunds), 'Recharges remboursées', '↩')}
+      ${statCard('Coût Flexy', money(f.flexy.cost), 'Prix d’achat des recharges', '🏷')}
+      ${statCard('Bénéfice Flexy', money(f.flexy.profit), 'Commissions', '📈')}
+    </div>
+  </div>
   <div class="dashboard-grid">
     <div class="panel"><div class="panel-head"><h2>Mouvements du mois</h2></div>
       ${table(['Type', 'Date', 'Libellé', 'Montant'], f.movements.map(m => `<tr><td>${esc(KINDS[m.type] || m.type)}</td><td>${when(m.date)}</td><td>${esc(m.label)}</td><td class="${m.type === 'vente' ? 'pos' : 'neg'}">${money(m.amount)}</td></tr>`), 'Aucun mouvement ce mois-ci.')}
@@ -761,7 +774,7 @@ async function renderFinance(root) {
     </div>
   </div>
   <div class="panel" style="margin-top:18px"><div class="panel-head"><div><h2>Rapport sur 12 mois</h2></div></div>
-    ${table(['Mois', 'Ventes', 'Remboursements', 'Coût des codes', 'Dépenses', 'Bénéfice'], monthly.months.map(m => `<tr><td>${esc(m.month)}</td><td>${money(m.sales)}</td><td>${money(m.refunds)}</td><td>${money(m.cost_of_codes)}</td><td>${money(m.expenses)}</td><td><b>${money(m.profit)}</b></td></tr>`))}
+    ${table(['Mois', 'Ventes', 'Remboursements', 'Coût des codes', 'Dépenses', 'Bénéfice hors Flexy', 'Bénéfice Flexy'], monthly.months.map(m => `<tr><td>${esc(m.month)}</td><td>${money(m.sales)}</td><td>${money(m.refunds)}</td><td>${money(m.cost_of_codes)}</td><td>${money(m.expenses)}</td><td><b>${money(m.profit)}</b></td><td>${money(m.flexy.profit)}</td></tr>`))}
   </div>`;
   $('#month').onchange = e => { financeMonth = e.target.value; navigate('finance'); };
   $('#addExp').onclick = () => openModal('Ajouter une dépense', `

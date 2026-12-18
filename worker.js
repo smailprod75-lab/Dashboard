@@ -122,21 +122,25 @@ async function changeCredentials(request, env, user) {
 async function dashboard(url, env) {
   const period = ['day', 'week', 'month'].includes(url.searchParams.get('period')) ? url.searchParams.get('period') : 'day';
   const [paid, customers, pending, stock, recent, products, top] = await Promise.all([
-    env.DB.prepare("SELECT o.amount, o.created_at, COALESCE(p.purchase_price,0) cost FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid'").all(),
+    env.DB.prepare("SELECT o.amount, o.created_at, COALESCE(p.purchase_price,0) cost, p.category FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid'").all(),
     env.DB.prepare('SELECT COUNT(*) count FROM customers').first(),
     env.DB.prepare("SELECT COUNT(*) count FROM orders WHERE status='pending'").first(),
     env.DB.prepare("SELECT COUNT(*) count FROM access_codes WHERE status='available'").first(),
     env.DB.prepare('SELECT o.id,o.amount,o.status,o.created_at,c.name customer,p.name product FROM orders o JOIN customers c ON c.id=o.customer_id JOIN products p ON p.id=o.product_id ORDER BY o.id DESC LIMIT 8').all(),
     env.DB.prepare("SELECT p.*, (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available' AND (c.expires_at IS NULL OR c.expires_at >= date('now'))) stock FROM products p ORDER BY p.id DESC LIMIT 6").all(),
-    env.DB.prepare("SELECT p.name, COUNT(o.id) count, COALESCE(SUM(o.amount),0) revenue FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' GROUP BY p.id ORDER BY count DESC, revenue DESC LIMIT 5").all()
+    env.DB.prepare("SELECT p.name, COUNT(o.id) count, COALESCE(SUM(o.amount),0) revenue FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid' AND p.category <> 'Flexy' GROUP BY p.id ORDER BY count DESC, revenue DESC LIMIT 5").all()
   ]);
   const labels = bucketLabels(period);
   const series = Object.fromEntries(labels.map(k => [k, { revenue: 0, count: 0, profit: 0 }]));
   const todayKey = bucketKey(new Date(), 'day');
   let totalRevenue = 0, totalProfit = 0;
   const today = { count: 0, revenue: 0 };
+  const flexy = { count: 0, revenue: 0, profit: 0 };
+  let mainCount = 0;
   for (const o of paid.results) {
     const amount = Number(o.amount) || 0, profit = amount - (Number(o.cost) || 0);
+    if (o.category === 'Flexy') { flexy.count++; flexy.revenue += amount; flexy.profit += profit; continue; }
+    mainCount++;
     const d = new Date(o.created_at.replace(' ', 'T') + 'Z');
     totalRevenue += amount; totalProfit += profit;
     if (bucketKey(d, 'day') === todayKey) { today.count++; today.revenue += amount; }
@@ -152,8 +156,8 @@ async function dashboard(url, env) {
     ORDER BY c.expires_at LIMIT 50`).all();
   return json({
     today, customers: customers.count, pending: pending.count, stock: stock.count,
-    totalRevenue, totalProfit, totalSales: paid.results.length,
-    recent: recent.results, products: products.results, top: top.results, expiring: expiring.results,
+    totalRevenue, totalProfit, totalSales: mainCount,
+    recent: recent.results, products: products.results, top: top.results, expiring: expiring.results, flexy,
     chart: { period, labels, revenue: labels.map(k => series[k].revenue), count: labels.map(k => series[k].count), profit: labels.map(k => series[k].profit) }
   });
 }
@@ -493,38 +497,56 @@ async function expenses(request, env, user, url) {
   }
   return fail('Route inconnue.', 404);
 }
+async function periodTotals(env, month, flexy) {
+  const cat = flexy ? "p.category = 'Flexy'" : "p.category <> 'Flexy'";
+  const [sales, costs, refunds] = await Promise.all([
+    env.DB.prepare(`SELECT COALESCE(SUM(o.amount),0) total, COUNT(*) n FROM orders o JOIN products p ON p.id=o.product_id WHERE ${cat} AND o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?`).bind(month).first(),
+    env.DB.prepare(`SELECT COALESCE(SUM(CASE WHEN p.requires_code=0 OR ac.status='sold' THEN COALESCE(p.purchase_price,0) ELSE 0 END),0) total FROM orders o JOIN products p ON p.id=o.product_id LEFT JOIN access_codes ac ON ac.id=o.code_id WHERE ${cat} AND o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?`).bind(month).first(),
+    env.DB.prepare(`SELECT COALESCE(SUM(o.refund_amount),0) total FROM orders o JOIN products p ON p.id=o.product_id WHERE ${cat} AND o.status='refunded' AND strftime('%Y-%m', o.refunded_at)=?`).bind(month).first()
+  ]);
+  const net = sales.total - refunds.total;
+  return { sales: sales.total, sales_count: sales.n, refunds: refunds.total, net_revenue: net, cost_of_codes: costs.total, profit: net - costs.total };
+}
 async function finance(url, env) {
   if (url.pathname === '/api/finance/monthly') return monthlyReport(env);
   const month = monthParam(url) || bucketKey(new Date(), 'month');
-  const [sales, costs, refunds, exp, movements] = await Promise.all([
-    env.DB.prepare("SELECT COALESCE(SUM(o.amount),0) total, COUNT(*) n FROM orders o WHERE o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
-    env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN p.requires_code=0 OR ac.status='sold' THEN COALESCE(p.purchase_price,0) ELSE 0 END),0) total FROM orders o JOIN products p ON p.id=o.product_id LEFT JOIN access_codes ac ON ac.id=o.code_id WHERE o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?").bind(month).first(),
-    env.DB.prepare("SELECT COALESCE(SUM(o.refund_amount),0) total FROM orders o WHERE o.status='refunded' AND strftime('%Y-%m', o.refunded_at)=?").bind(month).first(),
+  const [main, flex, exp, movements] = await Promise.all([
+    periodTotals(env, month, false),
+    periodTotals(env, month, true),
     env.DB.prepare("SELECT COALESCE(SUM(amount),0) total FROM expenses WHERE substr(spent_at,1,7)=?").bind(month).first(),
     env.DB.prepare(`SELECT * FROM (
-        SELECT 'vente' AS type, COALESCE(o.paid_at,o.created_at) AS date, o.amount AS amount, p.name AS label FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status IN ('paid','refunded') AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?
+        SELECT 'vente' AS type, COALESCE(o.paid_at,o.created_at) AS date, o.amount AS amount, p.name AS label FROM orders o JOIN products p ON p.id=o.product_id WHERE p.category <> 'Flexy' AND o.status='paid' AND strftime('%Y-%m', COALESCE(o.paid_at,o.created_at))=?
         UNION ALL
-        SELECT 'remboursement', o.refunded_at, o.refund_amount, p.name FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='refunded' AND strftime('%Y-%m', o.refunded_at)=?
+        SELECT 'remboursement', o.refunded_at, o.refund_amount, p.name FROM orders o JOIN products p ON p.id=o.product_id WHERE p.category <> 'Flexy' AND o.status='refunded' AND strftime('%Y-%m', o.refunded_at)=?
         UNION ALL
         SELECT 'dépense', spent_at, amount, label FROM expenses WHERE substr(spent_at,1,7)=?
       ) ORDER BY date DESC LIMIT 200`).bind(month, month, month).all()
   ]);
-  const net = sales.total - refunds.total;
-  return json({ month, sales: sales.total, sales_count: sales.n, refunds: refunds.total, net_revenue: net, cost_of_codes: costs.total, expenses: exp.total, profit: net - costs.total - exp.total, movements: movements.results });
+  return json({
+    month, sales: main.sales, sales_count: main.sales_count, refunds: main.refunds, net_revenue: main.net_revenue,
+    cost_of_codes: main.cost_of_codes, expenses: exp.total, profit: main.profit - exp.total, movements: movements.results,
+    flexy: { sales: flex.sales, sales_count: flex.sales_count, refunds: flex.refunds, net_revenue: flex.net_revenue, cost: flex.cost_of_codes, profit: flex.profit }
+  });
 }
 async function monthlyReport(env) {
-  const [sales, refunds, costs, exp] = await Promise.all([
-    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(paid_at,created_at)) m, SUM(amount) s FROM orders WHERE status IN ('paid','refunded') GROUP BY m").all(),
-    env.DB.prepare("SELECT strftime('%Y-%m', refunded_at) m, SUM(refund_amount) s FROM orders WHERE status='refunded' GROUP BY m").all(),
-    env.DB.prepare("SELECT strftime('%Y-%m', COALESCE(o.paid_at,o.created_at)) m, SUM(CASE WHEN p.requires_code=0 OR ac.status='sold' THEN COALESCE(p.purchase_price,0) ELSE 0 END) s FROM orders o JOIN products p ON p.id=o.product_id LEFT JOIN access_codes ac ON ac.id=o.code_id WHERE o.status IN ('paid','refunded') GROUP BY m").all(),
-    env.DB.prepare("SELECT substr(spent_at,1,7) m, SUM(amount) s FROM expenses GROUP BY m").all()
-  ]);
-  const map = rs => Object.fromEntries(rs.results.map(r => [r.m, Number(r.s) || 0]));
-  const S = map(sales), R = map(refunds), C = map(costs), E = map(exp);
+  const grp = async flexy => {
+    const cat = flexy ? "p.category = 'Flexy'" : "p.category <> 'Flexy'";
+    const [sales, refunds, costs] = await Promise.all([
+      env.DB.prepare(`SELECT strftime('%Y-%m', COALESCE(o.paid_at,o.created_at)) m, SUM(o.amount) s FROM orders o JOIN products p ON p.id=o.product_id WHERE ${cat} AND o.status IN ('paid','refunded') GROUP BY m`).all(),
+      env.DB.prepare(`SELECT strftime('%Y-%m', o.refunded_at) m, SUM(o.refund_amount) s FROM orders o JOIN products p ON p.id=o.product_id WHERE ${cat} AND o.status='refunded' GROUP BY m`).all(),
+      env.DB.prepare(`SELECT strftime('%Y-%m', COALESCE(o.paid_at,o.created_at)) m, SUM(CASE WHEN p.requires_code=0 OR ac.status='sold' THEN COALESCE(p.purchase_price,0) ELSE 0 END) s FROM orders o JOIN products p ON p.id=o.product_id LEFT JOIN access_codes ac ON ac.id=o.code_id WHERE ${cat} AND o.status IN ('paid','refunded') GROUP BY m`).all()
+    ]);
+    const map = rs => Object.fromEntries(rs.results.map(r => [r.m, Number(r.s) || 0]));
+    return { S: map(sales), R: map(refunds), C: map(costs) };
+  };
+  const [main, flex, exp] = await Promise.all([grp(false), grp(true), env.DB.prepare("SELECT substr(spent_at,1,7) m, SUM(amount) s FROM expenses GROUP BY m").all()]);
+  const E = Object.fromEntries(exp.results.map(r => [r.m, Number(r.s) || 0]));
   return json({
     months: bucketLabels('month').map(m => {
-      const net = (S[m] || 0) - (R[m] || 0), cost = C[m] || 0, ex = E[m] || 0;
-      return { month: m, sales: S[m] || 0, refunds: R[m] || 0, cost_of_codes: cost, expenses: ex, profit: net - cost - ex };
+      const net = (main.S[m] || 0) - (main.R[m] || 0), cost = main.C[m] || 0, ex = E[m] || 0;
+      const fnet = (flex.S[m] || 0) - (flex.R[m] || 0), fcost = flex.C[m] || 0;
+      return { month: m, sales: main.S[m] || 0, refunds: main.R[m] || 0, cost_of_codes: cost, expenses: ex, profit: net - cost - ex,
+        flexy: { sales: flex.S[m] || 0, refunds: flex.R[m] || 0, cost: fcost, profit: fnet - fcost } };
     })
   });
 }
