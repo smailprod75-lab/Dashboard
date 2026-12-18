@@ -621,6 +621,35 @@ async function flexyBalance(request, env, user) {
   return json({ message: 'Réglages enregistrés.' });
 }
 
+// ---------- Historique Flexy (uniquement les recharges) ----------
+async function flexyHistory(url, env) {
+  const opKey = Object.prototype.hasOwnProperty.call(FLEXY_OPERATORS, url.searchParams.get('operator')) ? url.searchParams.get('operator') : '';
+  const label = opKey ? FLEXY_OPERATORS[opKey] : '';
+  const from = DATE_RE.test(url.searchParams.get('from') || '') ? url.searchParams.get('from') : '1970-01-01';
+  const to = DATE_RE.test(url.searchParams.get('to') || '') ? url.searchParams.get('to') : '2999-12-31';
+  const res = await env.DB.prepare(`SELECT o.id, o.amount, o.status, o.recharge_number, o.payment_method, o.created_at, p.name product, c.name customer, c.phone
+    FROM orders o JOIN products p ON p.id=o.product_id JOIN customers c ON c.id=o.customer_id
+    WHERE p.category='Flexy' AND date(o.created_at) BETWEEN ? AND ? AND (? = '' OR p.name LIKE ?)
+    ORDER BY o.id DESC LIMIT 500`).bind(from, to, label, `${label} %`).all();
+  const operatorOf = name => {
+    const hit = Object.values(FLEXY_OPERATORS).find(l => name.startsWith(l + ' '));
+    return hit || '—';
+  };
+  const byOperator = {};
+  for (const k of Object.keys(FLEXY_OPERATORS)) byOperator[k] = { count: 0, amount: 0 };
+  let count = 0, amount = 0;
+  const rows = res.results.map(r => {
+    const operator = operatorOf(r.product);
+    if (r.status === 'paid') {
+      count++; amount += Number(r.amount) || 0;
+      const key = Object.keys(FLEXY_OPERATORS).find(k => FLEXY_OPERATORS[k] === operator);
+      if (key) { byOperator[key].count++; byOperator[key].amount += Number(r.amount) || 0; }
+    }
+    return { ...r, operator };
+  });
+  return { rows, totals: { count, amount }, byOperator };
+}
+
 // ---------- Routeur ----------
 async function handleApi(request, env) {
   const url = new URL(request.url), path = url.pathname, m = request.method;
@@ -639,6 +668,7 @@ async function handleApi(request, env) {
   if (path.startsWith('/api/expenses')) return expenses(request, env, user, url);
   if (path.startsWith('/api/finance')) return finance(url, env);
   if (path === '/api/flexy' && m === 'GET') return json(await flexyState(env));
+  if (path === '/api/flexy/history' && m === 'GET') return json(await flexyHistory(url, env));
   if (path === '/api/flexy/sale' && m === 'POST') return flexySale(request, env, user);
   if (path === '/api/flexy/balance' && m === 'POST') return flexyBalance(request, env, user);
   if (path === '/api/settings') return settings(request, env, user);

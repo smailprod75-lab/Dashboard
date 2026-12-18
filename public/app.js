@@ -80,10 +80,11 @@ const TITLES = {
   orders: ['Commandes', 'Ventes et paiements', 'Crée des ventes, valide, annule ou rembourse.'],
   customers: ['Clients', 'Gestion des clients', 'Coordonnées, historique et total dépensé.'],
   flexy: ['Flexy', 'Recharges Mobilis, Djezzy et Ooredoo', 'Montant, numéro, opérateur et soldes en un écran.'],
+  'flexy-historique': ['Historique Flexy', 'Recharges uniquement', 'Toutes les recharges Mobilis, Djezzy et Ooredoo, séparées du reste.'],
   finance: ['Finances', 'Revenus, dépenses et bénéfices', 'Suis les mouvements et le bénéfice réel.'],
   settings: ['Paramètres', 'Boutique et sécurité', 'Informations, identifiants, sauvegarde et journal.']
 };
-const PAGES = { dashboard: renderDashboard, products: renderProducts, codes: renderCodes, orders: renderOrders, customers: renderCustomers, flexy: renderFlexy, finance: renderFinance, settings: renderSettings };
+const PAGES = { dashboard: renderDashboard, products: renderProducts, codes: renderCodes, orders: renderOrders, customers: renderCustomers, flexy: renderFlexy, 'flexy-historique': renderFlexyHistory, finance: renderFinance, settings: renderSettings };
 
 async function navigate(page) {
   currentPage = page;
@@ -688,6 +689,54 @@ function flexyEdit(op, kind, st) {
       await api('/flexy/balance', { method: 'POST', body: JSON.stringify({ operator: op, [isBal ? 'balance' : 'commission']: data.v }) });
       toast('Réglage enregistré.'); navigate('flexy');
     });
+}
+
+const FLEX_LABEL = { mobilis: 'Mobilis', djezzy: 'Djezzy', ooredoo: 'Ooredoo' };
+async function renderFlexyHistory(root) {
+  const today = new Date().toISOString().slice(0, 10);
+  const first = today.slice(0, 8) + '01';
+  root.innerHTML = `
+  <div class="panel">
+    <div class="section-toolbar">
+      <div class="filters">
+        <input type="date" id="hFrom" value="${first}" class="search-input" style="min-width:0">
+        <input type="date" id="hTo" value="${today}" class="search-input" style="min-width:0">
+        <select id="hOp"><option value="">Tous les opérateurs</option><option value="mobilis">Mobilis</option><option value="djezzy">Djezzy</option><option value="ooredoo">Ooredoo</option></select>
+      </div>
+      <button class="secondary" id="hExport">Exporter CSV</button>
+    </div>
+    <div id="hContent"></div>
+  </div>`;
+  let data = null;
+  const draw = () => {
+    const tot = data.totals;
+    $('#hContent').innerHTML = `
+      <div class="stats">
+        ${statCard('Recharges payées', tot.count, 'Sur la période choisie', '⚡')}
+        ${statCard('Total encaissé', money(tot.amount), 'Recharges payées', '💰')}
+        ${Object.entries(data.byOperator).map(([k, v]) => statCard(FLEX_LABEL[k], money(v.amount), `${v.count} recharge(s)`, '📶')).join('')}
+      </div>
+      ${table(['Date', 'Opérateur', 'Numéro', 'Montant', 'Client', 'Statut', 'Paiement'], data.rows.map(r => `<tr>
+        <td>${when(r.created_at)}</td>
+        <td><b>${esc(r.operator)}</b></td>
+        <td>${esc(r.recharge_number || '—')}</td>
+        <td>${money(r.amount)}</td>
+        <td>${esc(r.customer)}${r.phone ? '<br>' + muted(r.phone) : ''}</td>
+        <td>${badge(r.status)}</td>
+        <td>${esc(PAYMENTS[r.payment_method] || r.payment_method)}</td></tr>`), 'Aucune recharge sur cette période.')}`;
+  };
+  const load = async () => {
+    const qs = new URLSearchParams({ from: $('#hFrom').value, to: $('#hTo').value, operator: $('#hOp').value });
+    data = await api('/flexy/history?' + qs);
+    draw();
+  };
+  $('#hFrom').onchange = load;
+  $('#hTo').onchange = load;
+  $('#hOp').onchange = load;
+  $('#hExport').onclick = () => exportCsv('flexy-historique',
+    ['Date', 'Opérateur', 'Numéro', 'Montant', 'Client', 'Téléphone', 'Statut', 'Paiement'],
+    data.rows.map(r => [r.created_at, r.operator, r.recharge_number, r.amount, r.customer, r.phone, r.status, r.payment_method]));
+  await load();
 }
 
 // ---------- Finances ----------
