@@ -34,8 +34,8 @@ let lastCustomers = [];
 // ---------- Session et API ----------
 function showLogin() { $('#app').classList.add('hidden'); $('#loginScreen').classList.remove('hidden'); }
 function applyRole() {
-  document.querySelector('.top-user small').textContent = currentRole === 'admin' ? 'Administrateur' : 'Vendeur';
-  document.querySelector('.eyebrow').textContent = currentRole === 'admin' ? 'ESPACE ADMINISTRATEUR' : 'ESPACE VENDEUR';
+  document.querySelector('.top-user small').textContent = currentRole === 'admin' ? 'Administrateur' : 'Revendeur';
+  document.querySelector('.eyebrow').textContent = currentRole === 'admin' ? 'ESPACE ADMINISTRATEUR' : 'ESPACE REVENDEUR';
   if (currentRole !== 'admin') [['codes', perms.codes], ['products', perms.products], ['flexy', perms.flexy], ['flexy-historique', perms.flexy]].forEach(([p, ok]) => { const b = document.querySelector(`[data-page="${p}"]`); if (b) b.classList.toggle('hidden', !ok); });
   ['finance', 'settings'].forEach(p => { const b = document.querySelector(`[data-page="${p}"]`); if (b) b.classList.toggle('hidden', currentRole !== 'admin'); });
 }
@@ -896,15 +896,15 @@ async function renderTeam(root) {
   const list = await api('/users');
   root.insertAdjacentHTML('beforeend', `
   <div class="panel" style="margin-top:18px">
-    <div class="panel-head"><div><h2>Équipe</h2><p>Un vendeur crée commandes et clients, sans accès aux finances ni aux paramètres.</p></div>
+    <div class="panel-head"><div><h2>Équipe</h2><p>Un revendeur crée commandes et clients, sans accès aux finances ni aux paramètres.</p></div>
       <button class="primary" id="addUser">＋ Ajouter un compte</button></div>
     ${table(['Email', 'Rôle', 'État', 'Actions'], list.map(u => `<tr>
       <td><b>${esc(u.email)}</b></td>
-      <td>${u.role === 'admin' ? 'Administrateur' : 'Vendeur'}</td>
+      <td>${u.role === 'admin' ? 'Administrateur' : 'Revendeur'}</td>
       <td>${u.active ? '<span class="badge active">Actif</span>' : '<span class="badge cancelled">Désactivé</span>'}</td>
       <td class="actions">
         <button class="secondary" data-upw="${u.id}">Mot de passe</button>
-        <button class="secondary" data-urole="${u.id}" data-role="${u.role}">${u.role === 'admin' ? 'Passer vendeur' : 'Passer admin'}</button>
+        <button class="secondary" data-urole="${u.id}" data-role="${u.role}">${u.role === 'admin' ? 'Passer revendeur' : 'Passer admin'}</button>
         <button class="secondary" data-uactive="${u.id}" data-active="${u.active}">${u.active ? 'Désactiver' : 'Activer'}</button>
         <button class="danger" data-udel="${u.id}">Supprimer</button></td></tr>`), 'Aucun compte.')}
   </div>
@@ -917,7 +917,7 @@ async function renderTeam(root) {
   root.querySelector('#addUser').onclick = () => openModal('Ajouter un compte', `
     <label class="field">Email<input name="email" type="email" required></label>
     <label class="field">Mot de passe (12 caractères minimum)<input name="password" type="password" minlength="12" required autocomplete="new-password"></label>
-    <label class="field">Rôle<select name="role"><option value="vendeur">Vendeur</option><option value="admin">Administrateur</option></select></label>`,
+    <label class="field">Rôle<select name="role"><option value="vendeur">Revendeur</option><option value="admin">Administrateur</option></select></label>`,
     async data => { await api('/users', { method: 'POST', body: JSON.stringify(data) }); toast('Compte créé.'); navigate('settings'); });
   root.querySelectorAll('[data-upw]').forEach(b => b.onclick = () => openModal('Nouveau mot de passe', `
     <label class="field">Mot de passe (12 caractères minimum)<input name="password" type="password" minlength="12" required autocomplete="new-password"></label>`,
@@ -970,7 +970,7 @@ async function renderPermissions(root) {
   const items = [['perm_pay', 'Valider les paiements des commandes en attente'], ['perm_customers', 'Ajouter et modifier les clients'], ['perm_refund', 'Annuler et rembourser les commandes'], ['perm_profit', 'Voir le bénéfice, les prix d’achat et les marges'], ['perm_products', 'Voir la liste des produits'], ['perm_codes', 'Voir les codes et le stock'], ['perm_flexy', 'Utiliser Flexy et son historique']];
   root.insertAdjacentHTML('beforeend', `
   <div class="panel" style="margin-top:18px">
-    <div class="panel-head"><div><h2>Permissions du vendeur</h2><p>Coche ce que le vendeur peut faire. L’administrateur garde tous les droits. Le vendeur doit se reconnecter pour appliquer un changement.</p></div></div>
+    <div class="panel-head"><div><h2>Permissions du revendeur</h2><p>Coche ce que le revendeur peut faire. L’administrateur garde tous les droits. Le revendeur doit se reconnecter pour appliquer un changement.</p></div></div>
     <form id="permForm">
       ${items.map(([k, label]) => `<label class="check"><input type="checkbox" name="${k}" ${s[k] === '1' ? 'checked' : ''}> ${esc(label)}</label>`).join('')}
       <button class="primary" type="submit" style="margin-top:12px">Enregistrer les permissions</button>
