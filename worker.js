@@ -6,7 +6,7 @@ const DURATIONS = ['1 mois', '3 mois', '6 mois', '12 mois', 'Sans durée'];
 const ORDER_STATUSES = ['pending', 'paid', 'cancelled', 'refunded'];
 const ORDER_TRANSITIONS = { pending: ['paid', 'cancelled'], paid: ['refunded'], cancelled: [], refunded: [] };
 const PAYMENT_METHODS = ['manual', 'baridimob', 'virement', 'autre'];
-const SETTINGS_DEFAULTS = { shop_name: 'StreamCards', shop_address: '', shop_phone: '', shop_email: '', currency: 'DA', invoice_footer: 'Merci de votre confiance.' };
+const SETTINGS_DEFAULTS = { shop_name: 'StreamCards', shop_address: '', shop_phone: '', shop_email: '', currency: 'DA', invoice_footer: 'Merci de votre confiance.', bal_mobilis: '0', bal_djezzy: '0', bal_ooredoo: '0', com_mobilis: '0', com_djezzy: '0', com_ooredoo: '0' };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
@@ -560,6 +560,67 @@ async function backup(env) {
   return new Response(JSON.stringify(out, null, 2), { headers: { 'content-type': 'application/json; charset=utf-8', 'content-disposition': `attachment; filename="streamcards-sauvegarde-${out.created_at.slice(0, 10)}.json"`, 'cache-control': 'no-store' } });
 }
 
+// ---------- Flexy (recharges des opérateurs) ----------
+const FLEXY_OPERATORS = { mobilis: 'Mobilis', djezzy: 'Djezzy', ooredoo: 'Ooredoo' };
+const FLEXY_AMOUNTS = [40, 50, 90, 100, 150, 190, 200, 300, 500, 1000];
+async function setSetting(env, key, value) {
+  await env.DB.prepare('INSERT INTO shop_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(key, String(value)).run();
+}
+async function flexyState(env) {
+  const s = await getSettings(env);
+  const operators = Object.entries(FLEXY_OPERATORS).map(([key, label]) => ({ key, label, balance: Number(s[`bal_${key}`]) || 0, commission: Number(s[`com_${key}`]) || 0 }));
+  const today = await env.DB.prepare("SELECT p.name, COUNT(o.id) n, COALESCE(SUM(o.amount),0) total FROM orders o JOIN products p ON p.id=o.product_id WHERE p.category='Flexy' AND o.status='paid' AND date(o.created_at)=date('now') GROUP BY p.name ORDER BY total DESC").all();
+  return { operators, amounts: FLEXY_AMOUNTS, today: today.results };
+}
+async function flexySale(request, env, user) {
+  const b = await body(request);
+  const op = Object.prototype.hasOwnProperty.call(FLEXY_OPERATORS, b.operator) ? b.operator : null;
+  const amount = asInt(b.amount);
+  const number = String(b.number || '').replace(/\s+/g, '');
+  if (!op) return fail('Opérateur invalide.');
+  if (!amount || !FLEXY_AMOUNTS.includes(amount)) return fail('Montant invalide.');
+  if (!/^\d{9,10}$/.test(number)) return fail('Numéro invalide : 9 ou 10 chiffres.');
+  const s = await getSettings(env);
+  const commission = Number(s[`com_${op}`]) || 0;
+  const purchase = Math.round(amount * (1 - commission / 100));
+  const name = `${FLEXY_OPERATORS[op]} ${amount} DA`;
+  let product = await env.DB.prepare("SELECT id FROM products WHERE name=? AND category='Flexy' AND duration='Sans durée' AND price=?").bind(name, amount).first();
+  if (product) {
+    await env.DB.prepare('UPDATE products SET purchase_price=? WHERE id=?').bind(purchase, product.id).run();
+  } else {
+    const r = await env.DB.prepare("INSERT INTO products(name,category,duration,price,purchase_price,description,active,requires_code) VALUES(?,?,?,?,?,?,1,0)").bind(name, 'Flexy', 'Sans durée', amount, purchase, 'Recharge opérateur').run();
+    product = { id: r.meta.last_row_id };
+  }
+  const phone = String(b.customer_phone || '').trim();
+  const cname = String(b.customer_name || '').trim();
+  let customer = phone ? await env.DB.prepare('SELECT id FROM customers WHERE phone=?').bind(phone).first() : null;
+  if (!customer) {
+    const r = await env.DB.prepare('INSERT INTO customers(name,email,phone,notes) VALUES(?,?,?,?)').bind(cname || `Client ${number}`, '', phone, '').run();
+    customer = { id: r.meta.last_row_id };
+  }
+  const r = await env.DB.prepare("INSERT INTO orders(customer_id,product_id,code_id,amount,discount,status,payment_method,paid_at,recharge_number) VALUES(?,?,NULL,?,0,'paid','manual',datetime('now'),?)").bind(customer.id, product.id, amount, number).run();
+  const balance = (Number(s[`bal_${op}`]) || 0) - amount;
+  await setSetting(env, `bal_${op}`, balance);
+  await audit(env, user, 'flexy.recharge', `${name} · ${number} · commande #${r.meta.last_row_id}`);
+  return json({ id: r.meta.last_row_id, balance, message: 'Recharge enregistrée.' }, 201);
+}
+async function flexyBalance(request, env, user) {
+  const b = await body(request);
+  if (!Object.prototype.hasOwnProperty.call(FLEXY_OPERATORS, b.operator)) return fail('Opérateur invalide.');
+  if (b.balance !== undefined && b.balance !== '') {
+    const v = Number(b.balance);
+    if (!Number.isFinite(v) || v < 0) return fail('Solde invalide.');
+    await setSetting(env, `bal_${b.operator}`, Math.round(v));
+  }
+  if (b.commission !== undefined && b.commission !== '') {
+    const c = Number(b.commission);
+    if (!Number.isFinite(c) || c < 0 || c > 100) return fail('Commission invalide (de 0 à 100 %).');
+    await setSetting(env, `com_${b.operator}`, c);
+  }
+  await audit(env, user, 'flexy.réglages', b.operator);
+  return json({ message: 'Réglages enregistrés.' });
+}
+
 // ---------- Routeur ----------
 async function handleApi(request, env) {
   const url = new URL(request.url), path = url.pathname, m = request.method;
@@ -577,6 +638,9 @@ async function handleApi(request, env) {
   if (path.startsWith('/api/orders')) return orders(request, env, user, url);
   if (path.startsWith('/api/expenses')) return expenses(request, env, user, url);
   if (path.startsWith('/api/finance')) return finance(url, env);
+  if (path === '/api/flexy' && m === 'GET') return json(await flexyState(env));
+  if (path === '/api/flexy/sale' && m === 'POST') return flexySale(request, env, user);
+  if (path === '/api/flexy/balance' && m === 'POST') return flexyBalance(request, env, user);
   if (path === '/api/settings') return settings(request, env, user);
   if (path === '/api/audit' && m === 'GET') return auditList(url, env);
   if (path === '/api/backup' && m === 'GET') return backup(env);

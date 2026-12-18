@@ -79,10 +79,11 @@ const TITLES = {
   codes: ['Codes & stock', 'Inventaire des codes', 'Importe, suis et contrôle les codes d’accès.'],
   orders: ['Commandes', 'Ventes et paiements', 'Crée des ventes, valide, annule ou rembourse.'],
   customers: ['Clients', 'Gestion des clients', 'Coordonnées, historique et total dépensé.'],
+  flexy: ['Flexy', 'Recharges Mobilis, Djezzy et Ooredoo', 'Montant, numéro, opérateur et soldes en un écran.'],
   finance: ['Finances', 'Revenus, dépenses et bénéfices', 'Suis les mouvements et le bénéfice réel.'],
   settings: ['Paramètres', 'Boutique et sécurité', 'Informations, identifiants, sauvegarde et journal.']
 };
-const PAGES = { dashboard: renderDashboard, products: renderProducts, codes: renderCodes, orders: renderOrders, customers: renderCustomers, finance: renderFinance, settings: renderSettings };
+const PAGES = { dashboard: renderDashboard, products: renderProducts, codes: renderCodes, orders: renderOrders, customers: renderCustomers, flexy: renderFlexy, finance: renderFinance, settings: renderSettings };
 
 async function navigate(page) {
   currentPage = page;
@@ -586,6 +587,109 @@ async function orderDetail(id) {
     ${row('Remboursée le', when(o.refunded_at))}
     ${row('Montant remboursé', o.refund_amount ? money(o.refund_amount) : '—')}
   </table>`, null);
+}
+
+let flexySel = { amount: null, operator: null, number: '' };
+function ensureFlexyStyles() {
+  if (document.getElementById('flexyStyles')) return;
+  const st = document.createElement('style');
+  st.id = 'flexyStyles';
+  st.textContent = `
+.flexy-row{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:18px}
+.fchips{display:flex;flex-wrap:wrap;gap:8px}
+.fchip{border:1px solid var(--line);background:#fff;border-radius:10px;padding:12px 0;min-width:84px;font-weight:700;color:var(--ink2)}
+.fchip:hover{background:var(--slate-soft)}
+.fchip.on{background:var(--brand);border-color:var(--brand);color:#fff}
+.fscreen{font-size:36px;font-weight:700;letter-spacing:.08em;background:#f8fafc;border:1px solid var(--line);border-radius:12px;padding:12px 16px;min-height:70px;margin-bottom:12px}
+.fpad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.fkey{border:1px solid var(--line);background:#fff;border-radius:12px;padding:16px 0;font-size:20px;font-weight:700;color:var(--ink)}
+.fkey:hover{background:var(--slate-soft)}
+.fkey.ok{background:var(--green);border-color:var(--green);color:#fff}
+.fops{display:flex;flex-direction:column;gap:10px}
+.fop{border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;justify-content:space-between;align-items:center;gap:10px;cursor:pointer;background:#fff}
+.fop:hover{border-color:#c7d2fe}
+.fop small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+.fop.on{border-color:var(--brand);box-shadow:0 0 0 3px var(--brand-soft)}
+.fop-tools{display:flex;gap:6px;flex-shrink:0}
+.fop-tools button{padding:6px 9px;font-size:12px}
+.finfo{margin-top:12px;padding:12px;border-radius:10px;background:var(--brand-soft);color:var(--ink2);font-size:13px}
+@media(max-width:900px){.flexy-row{grid-template-columns:1fr}.fscreen{font-size:28px}}`;
+  document.head.appendChild(st);
+}
+async function renderFlexy(root) {
+  ensureFlexyStyles();
+  const st = await api('/flexy');
+  const opLabel = key => (st.operators.find(o => o.key === key) || {}).label || '';
+  root.innerHTML = `
+  <div class="panel">
+    <div class="panel-head"><div><h2>Montant</h2><p>Choisis le montant de la recharge</p></div></div>
+    <div class="fchips">${st.amounts.map(a => `<button class="fchip" data-amt="${a}">${a} DA</button>`).join('')}</div>
+  </div>
+  <div class="flexy-row">
+    <div class="panel">
+      <div class="panel-head"><div><h2>Numéro à recharger</h2><p>Saisis le numéro avec le pavé</p></div></div>
+      <div class="fscreen" id="fnum"></div>
+      <div class="fpad">${['1','2','3','4','5','6','7','8','9','⌫','0','✓'].map(k => `<button class="fkey${k === '✓' ? ' ok' : ''}" data-key="${k}">${k}</button>`).join('')}</div>
+    </div>
+    <div class="panel">
+      <div class="panel-head"><div><h2>Opérateur</h2><p>Solde et commission de chaque opérateur</p></div></div>
+      <div class="fops">${st.operators.map(o => `<div class="fop" data-op="${o.key}">
+        <div><b>${esc(o.label)}</b><small>Solde : ${money(o.balance)} · Commission : ${o.commission} %</small></div>
+        <div class="fop-tools"><button class="secondary" data-bal="${o.key}">Solde</button><button class="secondary" data-com="${o.key}">Commission</button></div>
+      </div>`).join('')}</div>
+      <label class="field" style="margin-top:14px">Nom du client (facultatif)<input id="fname" placeholder="Ex. Ahmed"></label>
+      <label class="field">Téléphone du client (facultatif)<input id="fphone" inputmode="tel" placeholder="05 / 06 / 07…"></label>
+      <button class="primary full" id="fsave">Enregistrer la recharge</button>
+      <div class="finfo" id="finfo"></div>
+    </div>
+  </div>
+  <div class="panel" style="margin-top:18px">
+    <div class="panel-head"><div><h2>Recharges du jour</h2></div></div>
+    ${st.today.length ? table(['Opération', 'Nombre', 'Total'], st.today.map(r => `<tr><td>${esc(r.name)}</td><td>${r.n}</td><td>${money(r.total)}</td></tr>`)) : '<div class="empty">Aucune recharge aujourd’hui.</div>'}
+  </div>`;
+  const paint = () => {
+    root.querySelectorAll('.fchip').forEach(b => b.classList.toggle('on', Number(b.dataset.amt) === flexySel.amount));
+    root.querySelectorAll('.fop').forEach(b => b.classList.toggle('on', b.dataset.op === flexySel.operator));
+    root.querySelector('#fnum').textContent = flexySel.number || '—';
+    root.querySelector('#finfo').textContent = `Montant : ${flexySel.amount ? money(flexySel.amount) : 'non choisi'} · Opérateur : ${flexySel.operator ? opLabel(flexySel.operator) : 'non choisi'}`;
+  };
+  const save = async () => {
+    try {
+      if (!flexySel.operator) throw new Error('Choisis un opérateur.');
+      if (!flexySel.amount) throw new Error('Choisis un montant.');
+      if (!/^\d{9,10}$/.test(flexySel.number)) throw new Error('Numéro invalide : 9 ou 10 chiffres.');
+      const r = await api('/flexy/sale', { method: 'POST', body: JSON.stringify({
+        operator: flexySel.operator, amount: flexySel.amount, number: flexySel.number,
+        customer_name: root.querySelector('#fname').value, customer_phone: root.querySelector('#fphone').value }) });
+      flexySel = { amount: null, operator: null, number: '' };
+      toast(`Recharge enregistrée. Nouveau solde : ${money(r.balance)}`);
+      navigate('flexy');
+    } catch (e) { toast(e.message); }
+  };
+  root.querySelectorAll('.fchip').forEach(b => b.onclick = () => { flexySel.amount = Number(b.dataset.amt); paint(); });
+  root.querySelectorAll('.fop').forEach(b => b.onclick = () => { flexySel.operator = b.dataset.op; paint(); });
+  root.querySelectorAll('.fkey').forEach(b => b.onclick = () => {
+    const k = b.dataset.key;
+    if (k === '✓') return save();
+    if (k === '⌫') flexySel.number = flexySel.number.slice(0, -1);
+    else if (flexySel.number.length < 10) flexySel.number += k;
+    paint();
+  });
+  root.querySelectorAll('[data-bal]').forEach(b => b.onclick = e => { e.stopPropagation(); flexyEdit(b.dataset.bal, 'balance', st); });
+  root.querySelectorAll('[data-com]').forEach(b => b.onclick = e => { e.stopPropagation(); flexyEdit(b.dataset.com, 'commission', st); });
+  root.querySelector('#fsave').onclick = save;
+  paint();
+}
+function flexyEdit(op, kind, st) {
+  const o = st.operators.find(x => x.key === op);
+  const isBal = kind === 'balance';
+  openModal(`${isBal ? 'Solde' : 'Commission'} · ${o.label}`, `
+    <label class="field">${isBal ? 'Solde actuel (DA)' : 'Commission (%)'}<input name="v" type="number" min="0" ${isBal ? '' : 'max="100" step="0.5"'} required value="${isBal ? o.balance : o.commission}"></label>
+    <p class="muted">${isBal ? 'Le solde diminue automatiquement à chaque recharge. Corrige-le ici après un rechargement de ton compte.' : 'Commission reçue de l’opérateur : le prix d’achat de chaque recharge est réduit de ce pourcentage.'}</p>`,
+    async data => {
+      await api('/flexy/balance', { method: 'POST', body: JSON.stringify({ operator: op, [isBal ? 'balance' : 'commission']: data.v }) });
+      toast('Réglage enregistré.'); navigate('flexy');
+    });
 }
 
 // ---------- Finances ----------
