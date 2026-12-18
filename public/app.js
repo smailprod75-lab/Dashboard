@@ -435,7 +435,7 @@ async function renderOrders(root) {
         <select id="fStatus"><option value="">Tous les statuts</option>${opt(meta.order_statuses, orderFilter.status, x => STATUS[x])}</select>
         <input class="search-input" id="q" placeholder="Client, produit ou N°…" value="${esc(orderFilter.q)}">
       </div>
-      <div class="filters"><button class="secondary" id="exportOrders">Exporter CSV</button><button class="primary" id="flexyBtn">⚡ Vente Flexy</button> <button class="primary" id="addOrder">＋ Nouvelle commande</button></div>
+      <div class="filters"><button class="secondary" id="exportOrders">Exporter CSV</button><button class="primary" id="addOrder">＋ Nouvelle commande</button></div>
     </div>
     <div id="tableContent"></div></div>`;
   const load = async () => {
@@ -462,7 +462,6 @@ async function renderOrders(root) {
   $('#fStatus').onchange = e => { orderFilter.status = e.target.value; load(); };
   $('#q').oninput = e => { orderFilter.q = e.target.value.trim(); clearTimeout(timer); timer = setTimeout(load, 250); };
   $('#addOrder').onclick = orderModal;
-  $('#flexyBtn').onclick = flexyModal;
   $('#exportOrders').onclick = () => exportCsv('commandes', ['N°', 'Client', 'Téléphone', 'Produit', 'Montant', 'Remise', 'Paiement', 'Statut', 'Date'], lastOrders.map(o => [o.id, o.customer, o.phone, o.product, o.amount, o.discount, o.payment_method, o.status, o.created_at]));
   await load();
 }
@@ -477,7 +476,7 @@ function refundModal(id, amount) {
 }
 async function orderModal() {
   const [customers, products] = await Promise.all([api('/customers'), api('/products')]);
-  const active = products.filter(p => p.active);
+  const active = products.filter(p => p.active && p.category !== 'Flexy');
   openModal('Nouvelle commande', `
     <label class="field">Client<select name="customer_id" required>${customers.map(c => `<option value="${c.id}">${esc(c.name)} ${esc(c.phone || '')}</option>`).join('')}</select></label>
     <label class="field">Produit<select name="product_id" required>${active.map(p => `<option value="${p.id}" data-price="${p.price}">${esc(p.name)} · ${money(p.price)} (${p.requires_code === 0 ? 'recharge' : 'stock ' + p.stock})</option>`).join('')}</select></label>
@@ -485,7 +484,6 @@ async function orderModal() {
       <label class="field">Remise (DA)<input name="discount" type="number" min="0" value="0"></label>
       <label class="field">Paiement<select name="payment_method">${opt(meta.payment_methods, 'manual', x => PAYMENTS[x])}</select></label>
     </div>
-    <label class="field">Numéro à recharger (si recharge)<input name="recharge_number" placeholder="Ex. 0557063536"></label>
     <label class="field">Statut<select name="status"><option value="pending">En attente</option><option value="paid">Payée</option></select></label>
     <div class="total-line">Total : <b id="orderTotal">—</b></div>`,
     async data => {
