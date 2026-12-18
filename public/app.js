@@ -128,13 +128,14 @@ async function renderDashboard(root) {
   const [d, allProducts] = await Promise.all([api('/dashboard?period=' + dashPeriod), api('/products')]);
   const low = allProducts.filter(p => p.active && p.stock < 5);
   const alert = low.length ? `<div style="background:#382b13;color:#f7c45d;border:1px solid #6b4f1d;border-radius:12px;padding:12px 16px;margin-bottom:18px">⚠ Stock bas : ${low.map(p => `${esc(p.name)} ${esc(p.duration)} (${p.stock})`).join(' · ')}</div>` : '';
+  const expAlert = (d.expiring || []).length ? `<div style="background:#2a2442;color:#c9bdff;border:1px solid #4a3f7a;border-radius:12px;padding:12px 16px;margin-bottom:18px">⏳ Codes qui expirent dans les 7 jours : <b>${d.expiring.length}</b><br>${d.expiring.slice(0, 5).map(c => `${esc(c.product)} ${esc(c.duration)} · ${c.status === 'sold' ? esc(c.customer || 'client inconnu') : 'disponible'} · ${esc(c.expires_at)}`).join('<br>')}</div>` : '';
   const periods = { day: 'Jour', week: 'Semaine', month: 'Mois' };
   const tabs = Object.entries(periods).map(([k, v]) => `<button class="tab ${k === dashPeriod ? 'active' : ''}" data-period="${k}">${v}</button>`).join('');
   const top = (d.top || []).map((p, i) => `<li><span class="rank">${i + 1}</span><div><b>${esc(p.name)}</b><small>${p.count} vente(s)</small></div><strong>${money(p.revenue)}</strong></li>`).join('') || '<div class="empty">Aucune vente pour le moment.</div>';
   const recent = table(['Client', 'Produit', 'Montant', 'Statut'], (d.recent || []).map(o => `<tr><td>${esc(o.customer)}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${badge(o.status)}</td></tr>`));
   const products = (d.products || []).map(p => `<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)}</p><div class="product-price">${money(p.price)}</div><span class="stock-pill">${p.stock} code(s) disponible(s)</span></article>`).join('') || '<div class="empty">Ajoute ton premier produit.</div>';
   root.innerHTML = `
-  ${alert}
+  ${alert}${expAlert}
   <div class="stats">
     ${statCard('Chiffre d’affaires total', money(d.totalRevenue), 'Commandes payées', '💰')}
     ${statCard('Bénéfice estimé', money(d.totalProfit), 'Après prix d’achat', '📈')}

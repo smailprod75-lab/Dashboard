@@ -143,10 +143,17 @@ async function dashboard(url, env) {
     const key = bucketKey(d, period);
     if (series[key]) { series[key].revenue += amount; series[key].count++; series[key].profit += profit; }
   }
+  const expiring = await env.DB.prepare(`SELECT c.id, p.name product, p.duration, c.expires_at, c.status, cu.name customer
+    FROM access_codes c JOIN products p ON p.id=c.product_id
+    LEFT JOIN orders o ON o.code_id=c.id AND o.status<>'cancelled'
+    LEFT JOIN customers cu ON cu.id=o.customer_id
+    WHERE c.expires_at IS NOT NULL AND c.expires_at >= date('now') AND c.expires_at <= date('now','+7 days')
+      AND c.status IN ('available','sold')
+    ORDER BY c.expires_at LIMIT 50`).all();
   return json({
     today, customers: customers.count, pending: pending.count, stock: stock.count,
     totalRevenue, totalProfit, totalSales: paid.results.length,
-    recent: recent.results, products: products.results, top: top.results,
+    recent: recent.results, products: products.results, top: top.results, expiring: expiring.results,
     chart: { period, labels, revenue: labels.map(k => series[k].revenue), count: labels.map(k => series[k].count), profit: labels.map(k => series[k].profit) }
   });
 }
