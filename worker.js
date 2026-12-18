@@ -120,7 +120,7 @@ async function changeCredentials(request, env, user) {
 }
 
 // ---------- Tableau de bord ----------
-async function dashboard(url, env) {
+async function dashboard(url, env, user) {
   const period = ['day', 'week', 'month'].includes(url.searchParams.get('period')) ? url.searchParams.get('period') : 'day';
   const [paid, customers, pending, stock, recent, products, top] = await Promise.all([
     env.DB.prepare("SELECT o.amount, o.created_at, COALESCE(p.purchase_price,0) cost, p.category FROM orders o JOIN products p ON p.id=o.product_id WHERE o.status='paid'").all(),
@@ -155,12 +155,14 @@ async function dashboard(url, env) {
     WHERE c.expires_at IS NOT NULL AND c.expires_at >= date('now') AND c.expires_at <= date('now','+7 days')
       AND c.status IN ('available','sold')
     ORDER BY c.expires_at LIMIT 50`).all();
-  return json({
+  const out = {
     today, customers: customers.count, pending: pending.count, stock: stock.count,
     totalRevenue, totalProfit, totalSales: mainCount,
     recent: recent.results, products: products.results, top: top.results, expiring: expiring.results, flexy,
     chart: { period, labels, revenue: labels.map(k => series[k].revenue), count: labels.map(k => series[k].count), profit: labels.map(k => series[k].profit) }
-  });
+  };
+  if (user.role !== 'admin') { delete out.totalProfit; delete out.chart.profit; if (out.flexy) delete out.flexy.profit; }
+  return json(out);
 }
 
 // ---------- Produits ----------
@@ -186,6 +188,7 @@ async function products(request, env, user, url) {
       (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available' AND (c.expires_at IS NULL OR c.expires_at >= date('now'))) stock,
       (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='sold') sold
       FROM products p ORDER BY p.id DESC`).all();
+    if (user.role !== 'admin') return json(rows.results.map(({ purchase_price, ...p }) => p));
     return json(rows.results);
   }
   if (path === '/api/products' && m === 'POST') {
@@ -779,14 +782,18 @@ async function handleApi(request, env) {
   if (path === '/api/auth/credentials' && m === 'POST') return changeCredentials(request, env, user);
   if (path === '/api/auth/recovery-key' && m === 'POST') return makeRecovery(env, user);
   if (path === '/api/categories' && m === 'GET') return json({ categories: CATEGORIES, durations: DURATIONS, order_statuses: ORDER_STATUSES, payment_methods: PAYMENT_METHODS });
-  if (path === '/api/dashboard' && m === 'GET') return dashboard(url, env);
+  if (path === '/api/dashboard' && m === 'GET') return dashboard(url, env, user);
   if (path.startsWith('/api/products')) return products(request, env, user, url);
   if (path.startsWith('/api/codes')) return codes(request, env, user, url);
   if (path.startsWith('/api/customers')) return customers(request, env, user, url);
   if (path.startsWith('/api/orders')) return orders(request, env, user, url);
   if (path.startsWith('/api/expenses')) return expenses(request, env, user, url);
   if (path.startsWith('/api/finance')) return finance(url, env);
-  if (path === '/api/flexy' && m === 'GET') return json(await flexyState(env));
+  if (path === '/api/flexy' && m === 'GET') {
+    const st = await flexyState(env);
+    if (user.role !== 'admin') st.operators = st.operators.map(o => ({ key: o.key, label: o.label }));
+    return json(st);
+  }
   if (path === '/api/flexy/history' && m === 'GET') return json(await flexyHistory(url, env));
   if (path === '/api/flexy/sale' && m === 'POST') return flexySale(request, env, user);
   if (path === '/api/flexy/balance' && m === 'POST') return flexyBalance(request, env, user);

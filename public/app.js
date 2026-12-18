@@ -33,6 +33,7 @@ let lastCustomers = [];
 // ---------- Session et API ----------
 function showLogin() { $('#app').classList.add('hidden'); $('#loginScreen').classList.remove('hidden'); }
 function applyRole() {
+  document.querySelector('.top-user small').textContent = currentRole === 'admin' ? 'Administrateur' : 'Vendeur';
   ['finance', 'settings'].forEach(p => { const b = document.querySelector(`[data-page="${p}"]`); if (b) b.classList.toggle('hidden', currentRole !== 'admin'); });
 }
 function showApp(email) {
@@ -154,14 +155,14 @@ async function renderDashboard(root) {
   ${alert}${expAlert}
   <div class="stats">
     ${statCard('Chiffre d’affaires hors Flexy', money(d.totalRevenue), 'Commandes payées', '💰')}
-    ${statCard('Bénéfice hors Flexy', money(d.totalProfit), 'Après prix d’achat', '📈')}
+    ${currentRole === 'admin' ? statCard('Bénéfice hors Flexy', money(d.totalProfit), 'Après prix d’achat', '📈') : ''}
     ${statCard('Nombre de ventes', d.totalSales, `Aujourd’hui : ${d.today.count} · ${money(d.today.revenue)}`, '🛒')}
     ${statCard('Clients', d.customers, `${d.pending} commande(s) en attente`, '♙')}
   </div>
   <div class="stats">
     ${statCard('Flexy : recharges', d.flexy.count, 'Recharges payées', '⚡')}
     ${statCard('Flexy : encaissé', money(d.flexy.revenue), 'Mobilis, Djezzy, Ooredoo', '📶')}
-    ${statCard('Flexy : bénéfice', money(d.flexy.profit), 'Commissions et prix d’achat', '📈')}
+    ${currentRole === 'admin' ? statCard('Flexy : bénéfice', money(d.flexy.profit), 'Commissions et prix d’achat', '📈') : ''}
   </div>
   <div class="dashboard-grid">
     <div class="panel">
@@ -211,8 +212,8 @@ async function renderProducts(root) {
   const rows = list => list.map(p => `<tr>
     <td><b>${esc(p.name)}</b><br>${muted(p.description || '')}</td>
     <td>${esc(p.category)}</td><td>${esc(p.duration)}</td>
-    <td><b>${money(p.price)}</b><br>${muted('achat ' + money(p.purchase_price))}</td>
-    <td>${money(p.price - p.purchase_price)}</td>
+    <td><b>${money(p.price)}</b>${currentRole === 'admin' ? '<br>' + muted('achat ' + money(p.purchase_price)) : ''}</td>
+    <td>${currentRole === 'admin' ? money(p.price - p.purchase_price) : '—'}</td>
     <td>${p.requires_code === 0 ? 'Recharge' : p.stock}<br>${muted(p.sold + ' vendu(s)')}</td>
     <td>${p.active ? '<span class="badge active">Actif</span>' : '<span class="badge cancelled">Inactif</span>'}</td>
     <td class="actions"><button class="secondary" data-edit="${p.id}">Modifier</button>
@@ -653,8 +654,8 @@ async function renderFlexy(root) {
     <div class="panel">
       <div class="panel-head"><div><h2>Opérateur</h2><p>Solde et commission de chaque opérateur</p></div></div>
       <div class="fops">${st.operators.map(o => `<div class="fop" data-op="${o.key}">
-        <div><b>${esc(o.label)}</b><small>Solde : ${money(o.balance)} · Commission : ${o.commission} %</small></div>
-        <div class="fop-tools"><button class="secondary" data-bal="${o.key}">Solde</button><button class="secondary" data-com="${o.key}">Commission</button></div>
+        <div><b>${esc(o.label)}</b>${currentRole === 'admin' ? `<small>Solde : ${money(o.balance)} · Commission : ${o.commission} %</small>` : ''}</div>
+        ${currentRole === 'admin' ? `<div class="fop-tools"><button class="secondary" data-bal="${o.key}">Solde</button><button class="secondary" data-com="${o.key}">Commission</button></div>` : ''}
       </div>`).join('')}</div>
       <label class="field" style="margin-top:14px">Nom du client (facultatif)<input id="fname" placeholder="Ex. Ahmed"></label>
       <label class="field">Téléphone du client (facultatif)<input id="fphone" inputmode="tel" placeholder="05 / 06 / 07…"></label>
