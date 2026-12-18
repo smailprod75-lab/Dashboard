@@ -152,7 +152,7 @@ async function dashboard(url, env, user) {
   const expDays = Math.min(Math.max(Number(dset.alerte_expiration_jours) || 7, 1), 365);
   const expiring = await env.DB.prepare(`SELECT c.id, p.name product, p.duration, c.expires_at, c.status, cu.name customer, cu.phone
     FROM access_codes c JOIN products p ON p.id=c.product_id
-    LEFT JOIN orders o ON o.code_id=c.id AND o.status IN ('paid','pending')
+    LEFT JOIN orders o ON o.id=(SELECT o2.id FROM orders o2 WHERE o2.code_id=c.id AND o2.status IN ('paid','pending') ORDER BY o2.id DESC LIMIT 1)
     LEFT JOIN customers cu ON cu.id=o.customer_id
     WHERE c.expires_at IS NOT NULL AND c.expires_at >= date('now') AND c.expires_at <= date('now','+${expDays} days')
       AND c.status IN ('available','sold')
@@ -264,7 +264,7 @@ async function codes(request, env, user, url) {
           CASE WHEN c.status='available' AND c.expires_at IS NOT NULL AND c.expires_at < date('now') THEN 'expired' ELSE c.status END AS status,
           c.expires_at, c.sold_at, o.id AS order_id, cu.name AS customer, c.created_at
         FROM access_codes c JOIN products p ON p.id=c.product_id
-        LEFT JOIN orders o ON o.code_id=c.id AND o.status<>'cancelled' LEFT JOIN customers cu ON cu.id=o.customer_id
+        LEFT JOIN orders o ON o.id=(SELECT o2.id FROM orders o2 WHERE o2.code_id=c.id AND o2.status<>'cancelled' ORDER BY o2.id DESC LIMIT 1) LEFT JOIN customers cu ON cu.id=o.customer_id
       ) WHERE (? IS NULL OR status=?) AND (? IS NULL OR product_id=?) ORDER BY id DESC LIMIT 500`).bind(status, status, productId, productId).all();
     return json(rows.results);
   }
