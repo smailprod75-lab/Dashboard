@@ -148,14 +148,14 @@ async function renderDashboard(root) {
   const thr = d.stock_threshold ?? 5;
   const low = allProducts.filter(p => p.active && p.requires_code !== 0 && p.stock < thr);
   const alert = low.length && currentRole === 'admin' ? `<div style="background:#382b13;color:#f7c45d;border:1px solid #6b4f1d;border-radius:12px;padding:12px 16px;margin-bottom:18px">⚠ Stock bas : ${low.map(p => `${esc(p.name)} ${esc(p.duration)} (${p.stock})`).join(' · ')}</div>` : '';
-  const expAlert = (d.expiring || []).length ? `<div style="background:#2a2442;color:#c9bdff;border:1px solid #4a3f7a;border-radius:12px;padding:12px 16px;margin-bottom:18px">⏳ Codes qui expirent dans les 7 jours : <b>${d.expiring.length}</b><br>${d.expiring.slice(0, 5).map(c => `${esc(c.product)} ${esc(c.duration)} · ${c.status === 'sold' ? esc(c.customer || 'client inconnu') : 'disponible'} · ${esc(c.expires_at)}`).join('<br>')}</div>` : '';
+  const expAlert = (d.expiring || []).length ? `<div style="background:#2a2442;color:#c9bdff;border:1px solid #4a3f7a;border-radius:12px;padding:12px 16px;margin-bottom:18px">⏳ Codes qui expirent dans les ${d.expiry_days ?? 7} jours : <b>${d.expiring.length}</b><br>${d.expiring.slice(0, 5).map(c => `${esc(c.product)} ${esc(c.duration)} · ${c.status === 'sold' ? esc(c.customer || 'client inconnu') : 'disponible'} · ${esc(c.expires_at)}`).join('<br>')}</div>` : '';
   const periods = { day: 'Jour', week: 'Semaine', month: 'Mois' };
   const tabs = Object.entries(periods).map(([k, v]) => `<button class="tab ${k === dashPeriod ? 'active' : ''}" data-period="${k}">${v}</button>`).join('');
   const top = (d.top || []).map((p, i) => `<li><span class="rank">${i + 1}</span><div><b>${esc(p.name)}</b><small>${p.count} vente(s)</small></div><strong>${money(p.revenue)}</strong></li>`).join('') || '<div class="empty">Aucune vente pour le moment.</div>';
   const recent = table(['Client', 'Produit', 'Montant', 'Statut'], (d.recent || []).map(o => `<tr><td>${esc(o.customer)}</td><td>${esc(o.product)}</td><td>${money(o.amount)}</td><td>${badge(o.status)}</td></tr>`));
   const products = (d.products || []).filter(p => p.category !== 'Flexy').map(p => `<article class="product-card"><div class="product-art">${esc(p.category.toUpperCase())}</div><h3>${esc(p.name)}</h3><p>${esc(p.duration)}</p><div class="product-price">${money(p.price)}</div><span class="stock-pill">${p.requires_code === 0 ? 'Recharge' : p.stock + ' code(s) disponible(s)'}</span></article>`).join('') || '<div class="empty">Ajoute ton premier produit.</div>';
   const bkDays = d.last_backup ? Math.floor((Date.now() - new Date(d.last_backup).getTime()) / 86400000) : null;
-  const backupAlert = currentRole === 'admin' && (bkDays === null || bkDays >= 7) ? `<div style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:12px;padding:12px 16px;margin-bottom:18px">💾 Sauvegarde recommandée : ${bkDays === null ? 'aucune sauvegarde enregistrée' : `dernière sauvegarde il y a ${bkDays} jour(s)`}. <button class="link-button" data-go="settings">Sauvegarder</button></div>` : '';
+  const backupAlert = currentRole === 'admin' && (bkDays === null || bkDays >= (d.backup_days ?? 7)) ? `<div style="background:#eff6ff;color:#1e40af;border:1px solid #bfdbfe;border-radius:12px;padding:12px 16px;margin-bottom:18px">💾 Sauvegarde recommandée : ${bkDays === null ? 'aucune sauvegarde enregistrée' : `dernière sauvegarde il y a ${bkDays} jour(s)`}. <button class="link-button" data-go="settings">Sauvegarder</button></div>` : '';
   root.innerHTML = `
   ${alert}${expAlert}${backupAlert}
   <div class="stats">
@@ -843,6 +843,8 @@ async function renderSettings(root) {
           <label class="field">Email<input name="shop_email" type="email" value="${esc(s.shop_email)}"></label>
         </div>
         <label class="field">Seuil d’alerte de stock (codes)<input name="seuil_stock" type="number" min="0" step="1" value="${esc(s.seuil_stock)}"></label>
+        <label class="field">Alerte d’expiration (jours à l’avance)<input name="alerte_expiration_jours" type="number" min="1" max="365" step="1" value="${esc(s.alerte_expiration_jours)}"></label>
+        <label class="field">Rappel de sauvegarde (après combien de jours)<input name="rappel_sauvegarde_jours" type="number" min="1" max="365" step="1" value="${esc(s.rappel_sauvegarde_jours)}"></label>
         <label class="field">Devise<input name="currency" value="${esc(s.currency)}"></label>
         <label class="field">Pied de facture<input name="invoice_footer" value="${esc(s.invoice_footer)}"></label>
         <button class="primary" type="submit">Enregistrer</button>

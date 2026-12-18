@@ -6,7 +6,7 @@ const DURATIONS = ['1 mois', '3 mois', '6 mois', '12 mois', 'Sans durée'];
 const ORDER_STATUSES = ['pending', 'paid', 'cancelled', 'refunded'];
 const ORDER_TRANSITIONS = { pending: ['paid', 'cancelled'], paid: ['refunded'], cancelled: [], refunded: [] };
 const PAYMENT_METHODS = ['manual', 'baridimob', 'virement', 'autre'];
-const SETTINGS_DEFAULTS = { shop_name: 'StreamCards', shop_address: '', shop_phone: '', shop_email: '', currency: 'DA', invoice_footer: 'Merci de votre confiance.', bal_mobilis: '0', bal_djezzy: '0', bal_ooredoo: '0', com_mobilis: '0', com_djezzy: '0', com_ooredoo: '0', seuil_stock: '5' };
+const SETTINGS_DEFAULTS = { shop_name: 'StreamCards', shop_address: '', shop_phone: '', shop_email: '', currency: 'DA', invoice_footer: 'Merci de votre confiance.', bal_mobilis: '0', bal_djezzy: '0', bal_ooredoo: '0', com_mobilis: '0', com_djezzy: '0', com_ooredoo: '0', seuil_stock: '5', alerte_expiration_jours: '7', rappel_sauvegarde_jours: '7' };
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_RE = /^\d{4}-\d{2}$/;
@@ -148,11 +148,13 @@ async function dashboard(url, env, user) {
     const key = bucketKey(d, period);
     if (series[key]) { series[key].revenue += amount; series[key].count++; series[key].profit += profit; }
   }
+  const dset = await getSettings(env);
+  const expDays = Math.min(Math.max(Number(dset.alerte_expiration_jours) || 7, 1), 365);
   const expiring = await env.DB.prepare(`SELECT c.id, p.name product, p.duration, c.expires_at, c.status, cu.name customer
     FROM access_codes c JOIN products p ON p.id=c.product_id
     LEFT JOIN orders o ON o.code_id=c.id AND o.status<>'cancelled'
     LEFT JOIN customers cu ON cu.id=o.customer_id
-    WHERE c.expires_at IS NOT NULL AND c.expires_at >= date('now') AND c.expires_at <= date('now','+7 days')
+    WHERE c.expires_at IS NOT NULL AND c.expires_at >= date('now') AND c.expires_at <= date('now','+${expDays} days')
       AND c.status IN ('available','sold')
     ORDER BY c.expires_at LIMIT 50`).all();
   const out = {
@@ -163,6 +165,8 @@ async function dashboard(url, env, user) {
   };
   const sset = await getSettings(env);
   out.stock_threshold = Number.isFinite(Number(sset.seuil_stock)) ? Number(sset.seuil_stock) : 5;
+  out.expiry_days = expDays;
+  out.backup_days = Number(sset.rappel_sauvegarde_jours) || 7;
   const lastBk = await env.DB.prepare("SELECT value FROM shop_settings WHERE key='last_backup'").first();
   out.last_backup = lastBk ? lastBk.value : null;
   if (user.role !== 'admin') { delete out.totalProfit; delete out.chart.profit; delete out.last_backup; if (out.flexy) delete out.flexy.profit; }
@@ -572,6 +576,9 @@ async function settings(request, env, user) {
   if (request.method === 'PUT') {
     const b = await body(request);
     if (b.seuil_stock !== undefined && !(Number.isInteger(Number(b.seuil_stock)) && Number(b.seuil_stock) >= 0)) return fail('Seuil de stock invalide : nombre entier, 0 ou plus (0 désactive l’alerte).');
+    const inRange = (v, max) => Number.isInteger(Number(v)) && Number(v) >= 1 && Number(v) <= max;
+    if (b.alerte_expiration_jours !== undefined && !inRange(b.alerte_expiration_jours, 365)) return fail('Délai d’alerte d’expiration : entre 1 et 365 jours.');
+    if (b.rappel_sauvegarde_jours !== undefined && !inRange(b.rappel_sauvegarde_jours, 365)) return fail('Délai de rappel de sauvegarde : entre 1 et 365 jours.');
     const stmts = Object.keys(SETTINGS_DEFAULTS).filter(k => b[k] !== undefined).map(k =>
       env.DB.prepare('INSERT INTO shop_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(k, String(b[k]).trim().slice(0, 300)));
     if (stmts.length) await env.DB.batch(stmts);
