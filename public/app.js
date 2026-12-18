@@ -34,6 +34,7 @@ let lastCustomers = [];
 function showLogin() { $('#app').classList.add('hidden'); $('#loginScreen').classList.remove('hidden'); }
 function applyRole() {
   document.querySelector('.top-user small').textContent = currentRole === 'admin' ? 'Administrateur' : 'Vendeur';
+  document.querySelector('.eyebrow').textContent = currentRole === 'admin' ? 'ESPACE ADMINISTRATEUR' : 'ESPACE VENDEUR';
   ['finance', 'settings'].forEach(p => { const b = document.querySelector(`[data-page="${p}"]`); if (b) b.classList.toggle('hidden', currentRole !== 'admin'); });
 }
 function showApp(email) {
