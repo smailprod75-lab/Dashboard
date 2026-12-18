@@ -200,3 +200,48 @@ dialog::backdrop{background:rgba(15,23,42,.55);backdrop-filter:blur(3px)}
   .section-toolbar .primary,.section-toolbar .secondary{width:100%}
   .login-card{padding:24px}
 }
+
+/* Téléphone : ajustements complémentaires */
+@media(max-width:700px){
+  html,body{overflow-x:hidden}
+  .main{margin-left:72px;width:calc(100% - 72px)}
+  .content{padding:14px 10px}
+  .page-heading{flex-direction:column;align-items:flex-start;gap:8px;margin-bottom:16px}
+  .page-heading h1{font-size:20px}
+  .panel-head{flex-direction:column;align-items:flex-start;gap:8px}
+  .panel-head .tabs{width:100%}
+  .panel-head .tabs .tab{flex:1}
+  .stats{grid-template-columns:1fr 1fr;gap:10px}
+  .stat-value{font-size:19px}
+  .stat-card{padding:12px}
+  .stat-top{font-size:11px}
+  .panel{padding:12px;border-radius:12px}
+  .table-wrap{border-radius:10px}
+  table{font-size:12px}
+  td,th{padding:9px 8px}
+  .actions{white-space:normal}
+  .actions button{display:inline-block;margin:2px 3px 2px 0;padding:6px 8px;font-size:11.5px}
+  .section-toolbar{flex-direction:column;align-items:stretch}
+  .section-toolbar .filters,.section-toolbar .search-input{width:100%}
+  .search-input{min-width:0;width:100%}
+  .filters{width:100%}
+  .filters select,.filters input{width:100%;min-width:0;flex:1 1 45%}
+  dialog{width:calc(100% - 16px);max-height:calc(100vh - 32px);overflow:auto;padding:16px;border-radius:14px}
+  .grid-2{grid-template-columns:1fr}
+  .modal-actions{position:sticky;bottom:-16px;background:#fff;padding:10px 0}
+  .toast{left:12px;right:12px;bottom:16px;text-align:center}
+  .fpad .fkey{padding:14px 0;font-size:18px}
+  .fscreen{font-size:26px}
+  .dashboard-grid{gap:12px}
+  .product-grid{grid-template-columns:1fr}
+  .chart .tick{font-size:9px}
+  .top-list strong{font-size:12px}
+  .top-user{gap:6px}
+}
+@media(max-width:420px){
+  .stats{grid-template-columns:1fr}
+  .main{margin-left:60px;width:calc(100% - 60px)}
+  .sidebar{width:60px}
+  .sidebar .brand-mark{width:34px;height:34px;font-size:15px}
+  .nav-item{padding:10px 2px}
+}
