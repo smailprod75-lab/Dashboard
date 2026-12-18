@@ -827,7 +827,7 @@ async function downloadBackup() {
   } catch (e) { toast(e.message); }
 }
 async function renderSettings(root) {
-  const [s, audit] = await Promise.all([api('/settings'), api('/audit?limit=50')]);
+  const s = await api('/settings');
   root.innerHTML = `
   <div class="dashboard-grid">
     <div class="panel">
@@ -856,8 +856,8 @@ async function renderSettings(root) {
       <button class="secondary" id="backup">Télécharger la sauvegarde</button>
     </div>
   </div>
-  <div class="panel" style="margin-top:18px"><div class="panel-head"><div><h2>Journal des opérations</h2><p>50 dernières actions</p></div></div>
-    ${table(['Date', 'Utilisateur', 'Action', 'Détail'], audit.map(a => `<tr><td>${when(a.created_at)}</td><td>${esc(a.user_email)}</td><td>${esc(a.action)}</td><td>${esc(a.detail)}</td></tr>`), 'Aucune opération enregistrée.')}
+  <div class="panel" style="margin-top:18px"><div class="panel-head"><div><h2>Journal des opérations</h2><p>Filtrable par action, utilisateur et période</p></div></div>
+    <div id="journal"></div>
   </div>`;
   $('#shopForm').onsubmit = async e => {
     e.preventDefault();
@@ -871,6 +871,7 @@ async function renderSettings(root) {
   };
   $('#backup').onclick = downloadBackup;
   await renderTeam(root);
+  await renderJournal(root);
 }
 
 async function renderTeam(root) {
@@ -921,6 +922,29 @@ async function renderTeam(root) {
     const r = await api('/auth/recovery-key', { method: 'POST' });
     root.querySelector('#keyBox').innerHTML = `<p>Clé : <code>${esc(r.key)}</code></p><p class="muted">Note-la maintenant. Elle ne sera plus affichée, et une nouvelle clé remplace l’ancienne.</p>`;
   });
+}
+
+async function renderJournal(root) {
+  const box = root.querySelector('#journal');
+  box.innerHTML = `
+    <div class="filters" style="margin-bottom:12px">
+      <input class="search-input" id="jq" placeholder="Action ou détail…" style="min-width:0">
+      <select id="ju"><option value="">Tous les utilisateurs</option></select>
+      <input type="date" id="jfrom" class="search-input" style="min-width:0">
+      <input type="date" id="jto" class="search-input" style="min-width:0">
+    </div>
+    <div id="jtable"></div>`;
+  const users = await api('/users');
+  box.querySelector('#ju').insertAdjacentHTML('beforeend', users.map(u => `<option value="${esc(u.email)}">${esc(u.email)}</option>`).join(''));
+  const load = async () => {
+    const qs = new URLSearchParams({ limit: 100, q: box.querySelector('#jq').value.trim(), user: box.querySelector('#ju').value, from: box.querySelector('#jfrom').value, to: box.querySelector('#jto').value });
+    const list = await api('/audit?' + qs);
+    box.querySelector('#jtable').innerHTML = table(['Date', 'Utilisateur', 'Action', 'Détail'], list.map(a => `<tr><td>${when(a.created_at)}</td><td>${esc(a.user_email)}</td><td>${esc(a.action)}</td><td>${esc(a.detail)}</td></tr>`), 'Aucune opération pour ces critères.');
+  };
+  let timer;
+  box.querySelector('#jq').oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+  ['#ju', '#jfrom', '#jto'].forEach(sel => box.querySelector(sel).onchange = load);
+  await load();
 }
 
 // ---------- Démarrage ----------

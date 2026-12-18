@@ -577,7 +577,11 @@ async function settings(request, env, user) {
 }
 async function auditList(url, env) {
   const limit = Math.min(asInt(url.searchParams.get('limit')) || 100, 500);
-  const rows = await env.DB.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ?').bind(limit).all();
+  const q = `%${(url.searchParams.get('q') || '').trim()}%`;
+  const who = (url.searchParams.get('user') || '').trim();
+  const from = DATE_RE.test(url.searchParams.get('from') || '') ? url.searchParams.get('from') : '1970-01-01';
+  const to = DATE_RE.test(url.searchParams.get('to') || '') ? url.searchParams.get('to') : '2999-12-31';
+  const rows = await env.DB.prepare(`SELECT * FROM audit_log WHERE (action LIKE ? OR detail LIKE ?) AND (? = '' OR user_email = ?) AND date(created_at) BETWEEN ? AND ? ORDER BY id DESC LIMIT ?`).bind(q, q, who, who, from, to, limit).all();
   return json(rows.results);
 }
 async function backup(env) {
