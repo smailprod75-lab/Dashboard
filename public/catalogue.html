@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Catalogue</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Inter,system-ui,Segoe UI,Arial,sans-serif;background:#f3f5fa;color:#0f172a}
+header{background:linear-gradient(135deg,#312e81,#4f46e5);color:#fff;padding:30px 20px}
+header h1{margin:0;font-size:24px}
+header p{margin:6px 0 0;opacity:.85}
+main{max-width:1000px;margin:0 auto;padding:12px 16px 30px}
+h2{font-size:14px;text-transform:uppercase;letter-spacing:.08em;color:#64748b;margin:26px 0 10px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:14px}
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px;box-shadow:0 1px 2px rgba(15,23,42,.06);display:flex;flex-direction:column}
+.card b{font-size:15px}
+.card small{color:#64748b;font-size:13px}
+.price{font-size:20px;font-weight:800;margin:10px 0}
+.badge{display:inline-block;align-self:flex-start;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700}
+.ok{background:#ecfdf5;color:#059669}
+.ko{background:#f1f5f9;color:#475569}
+button{background:#4f46e5;color:#fff;border:0;border-radius:10px;padding:10px 14px;font-weight:700;cursor:pointer;width:100%;margin-top:12px;font:inherit}
+button:disabled{background:#cbd5e1;cursor:default}
+dialog{border:0;border-radius:16px;padding:22px;width:min(440px,calc(100% - 24px))}
+dialog::backdrop{background:rgba(15,23,42,.5)}
+dialog h3{margin:0 0 14px;font-size:17px}
+label{display:block;font-size:13px;font-weight:600;margin-bottom:12px}
+input,textarea,select{display:block;width:100%;margin-top:6px;padding:10px;border:1px solid #e2e8f0;border-radius:10px;font:inherit}
+.hp{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+.msg{margin-top:10px;font-size:14px;color:#334155}
+.close{background:#f1f5f9;color:#334155;margin-top:8px}
+footer{text-align:center;color:#64748b;font-size:13px;padding:24px 0}
+</style></head>
+<body>
+<header><h1 id="shop">Catalogue</h1><p>Abonnements numériques — choisis ton produit et envoie-nous ta demande.</p></header>
+<main>
+  <div id="content">Chargement…</div>
+</main>
+<footer id="foot"></footer>
+<dialog id="dlg">
+  <h3>Envoyer une demande</h3>
+  <form id="form">
+    <label>Ton nom<input id="fName" required maxlength="80"></label>
+    <label>Ton téléphone<input id="fPhone" required inputmode="tel" maxlength="20" placeholder="05 / 06 / 07…"></label>
+    <label>Produit<select id="fProduct"></select></label>
+    <label>Message (facultatif)<textarea id="fNote" rows="3" maxlength="300"></textarea></label>
+    <div class="hp" aria-hidden="true"><input id="fWeb" tabindex="-1" autocomplete="off"></div>
+    <button type="submit" id="fSend">Envoyer</button>
+    <div class="msg" id="msg"></div>
+    <button type="button" class="close" id="fClose">Fermer</button>
+  </form>
+</dialog>
+<script>
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money = n => new Intl.NumberFormat('fr-DZ', { style: 'currency', currency: 'DZD', maximumFractionDigits: 0 }).format(Number(n || 0));
+let products = [];
+const dlg = document.getElementById('dlg');
+
+async function load() {
+  const r = await fetch('/api/public/catalog');
+  const d = await r.json();
+  const name = d.shop.name || 'Catalogue';
+  document.getElementById('shop').textContent = name;
+  document.title = name + ' — Catalogue';
+  document.getElementById('foot').innerHTML = [d.shop.address, d.shop.phone].filter(Boolean).map(esc).join(' · ');
+  products = d.products;
+  const cats = [...new Set(products.map(p => p.category))];
+  document.getElementById('content').innerHTML = cats.map(c => `<h2>${esc(c)}</h2><div class="grid">${products.filter(p => p.category === c).map(p => `
+    <div class="card"><b>${esc(p.name)}</b><small>${esc(p.duration)}</small>
+      <div class="price">${money(p.price)}</div>
+      <span class="badge ${p.available ? 'ok' : 'ko'}">${p.available ? 'Disponible' : 'Sur demande'}</span>
+      <button data-id="${p.id}">Demander</button></div>`).join('')}</div>`).join('') || '<p>Aucun produit pour le moment.</p>';
+  document.querySelectorAll('[data-id]').forEach(b => b.onclick = () => openForm(b.dataset.id));
+}
+function openForm(id) {
+  document.getElementById('fProduct').innerHTML = products.map(p => `<option value="${p.id}" ${String(p.id) === String(id) ? 'selected' : ''}>${esc(p.name)} · ${esc(p.duration)} · ${money(p.price)}</option>`).join('');
+  document.getElementById('msg').textContent = '';
+  dlg.showModal();
+}
+document.getElementById('fClose').onclick = () => dlg.close();
+dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+document.getElementById('form').onsubmit = async e => {
+  e.preventDefault();
+  const msg = document.getElementById('msg'), btn = document.getElementById('fSend');
+  msg.textContent = ''; btn.disabled = true;
+  try {
+    const r = await fetch('/api/public/demande', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+      name: document.getElementById('fName').value, phone: document.getElementById('fPhone').value,
+      product_id: document.getElementById('fProduct').value, note: document.getElementById('fNote').value, website: document.getElementById('fWeb').value }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'Erreur, réessaie.');
+    msg.textContent = d.message;
+    e.target.reset();
+    setTimeout(() => dlg.close(), 1800);
+  } catch (err) { msg.textContent = err.message; }
+  finally { btn.disabled = false; }
+};
+load().catch(() => { document.getElementById('content').textContent = 'Catalogue indisponible pour le moment.'; });
+</script>
+</body></html>

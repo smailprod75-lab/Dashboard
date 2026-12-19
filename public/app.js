@@ -8,7 +8,7 @@ const when = s => {
   const iso = long ? String(s).replace(' ', 'T') + 'Z' : String(s) + 'T00:00:00';
   return new Date(iso).toLocaleString('fr-DZ', long ? { dateStyle: 'short', timeStyle: 'short' } : { dateStyle: 'short' });
 };
-const STATUS = { paid: 'Payée', pending: 'En attente', cancelled: 'Annulée', refunded: 'Remboursée', available: 'Disponible', sold: 'Vendue', expired: 'Expiré' };
+const STATUS = { paid: 'Payée', pending: 'En attente', cancelled: 'Annulée', refunded: 'Remboursée', available: 'Disponible', sold: 'Vendue', expired: 'Expiré', nouvelle: 'Nouvelle', 'traitée': 'Traitée', 'annulée': 'Annulée' };
 const PAYMENTS = { manual: 'Espèces / manuel', baridimob: 'BaridiMob', virement: 'Virement', autre: 'Autre' };
 const KINDS = { vente: 'Vente', remboursement: 'Remboursement', 'dépense': 'Dépense' };
 const badge = s => `<span class="badge ${esc(s)}">${esc(STATUS[s] || s)}</span>`;
@@ -379,6 +379,27 @@ async function renderCustomers(root) {
   $('#addCustomer').onclick = () => customerModal(null);
   $('#exportCustomers').onclick = () => exportCsv('clients', ['Nom', 'Téléphone', 'Email', 'Achats payés', 'Total dépensé', 'Notes'], lastCustomers.map(c => [c.name, c.phone, c.email, c.orders_paid, c.total_spent, c.notes]));
   await load();
+  await renderDemandes(root);
+}
+async function renderDemandes(root) {
+  const list = await api('/demandes');
+  const box = document.createElement('div');
+  box.className = 'panel';
+  box.style.marginTop = '18px';
+  box.innerHTML = `<div class="panel-head"><div><h2>Demandes des visiteurs</h2><p>Envoyées depuis la page catalogue</p></div></div>
+    ${table(['Date', 'Nom', 'Téléphone', 'Produit', 'Note', 'Statut', 'Action'], list.map(d => `<tr>
+      <td>${when(d.created_at)}</td><td><b>${esc(d.name)}</b></td><td>${esc(d.phone)}</td><td>${esc(d.product_label || '—')}</td><td>${esc(d.note || '—')}</td>
+      <td>${badge(d.status)}</td>
+      <td class="actions">${d.status === 'nouvelle' ? `<button class="primary" data-dok="${d.id}">Traitée</button> <button class="danger" data-dko="${d.id}">Annuler</button>` : '—'}</td></tr>`), 'Aucune demande pour le moment.')}`;
+  root.appendChild(box);
+  box.querySelectorAll('[data-dok]').forEach(b => b.onclick = async () => {
+    try { await api('/demandes/' + b.dataset.dok, { method: 'PATCH', body: JSON.stringify({ status: 'traitée' }) }); toast('Demande traitée.'); navigate('customers'); }
+    catch (e) { toast(e.message); }
+  });
+  box.querySelectorAll('[data-dko]').forEach(b => b.onclick = async () => {
+    try { await api('/demandes/' + b.dataset.dko, { method: 'PATCH', body: JSON.stringify({ status: 'annulée' }) }); toast('Demande annulée.'); navigate('customers'); }
+    catch (e) { toast(e.message); }
+  });
 }
 function customerModal(c) {
   const isNew = !c;

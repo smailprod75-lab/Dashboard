@@ -790,12 +790,60 @@ async function permsFor(env, user) {
   return Object.fromEntries(Object.keys(PERM_DEFAULTS).map(k => [k, s[`perm_${k}`] !== undefined ? s[`perm_${k}`] === '1' : PERM_DEFAULTS[k]]));
 }
 
+// ---------- Catalogue public et demandes des visiteurs ----------
+async function publicCatalog(env) {
+  const s = await getSettings(env);
+  const rows = await env.DB.prepare(`SELECT p.id, p.name, p.category, p.duration, p.price,
+    (SELECT COUNT(*) FROM access_codes c WHERE c.product_id=p.id AND c.status='available' AND (c.expires_at IS NULL OR c.expires_at >= date('now'))) stock
+    FROM products p WHERE p.active=1 AND p.category <> 'Flexy' AND p.requires_code=1 ORDER BY p.category, p.name, p.id`).all();
+  return json({
+    shop: { name: s.shop_name, phone: s.shop_phone, address: s.shop_address, currency: s.currency },
+    products: rows.results.map(p => ({ id: p.id, name: p.name, category: p.category, duration: p.duration, price: p.price, available: p.stock > 0 }))
+  });
+}
+async function publicDemande(request, env) {
+  const b = await body(request);
+  if (b.website) return json({ message: 'Demande envoyée. Nous te contacterons rapidement.' }, 201);
+  const name = String(b.name || '').trim().slice(0, 80);
+  const phone = String(b.phone || '').replace(/[^\d+ ]/g, '').trim().slice(0, 20);
+  const note = String(b.note || '').trim().slice(0, 300);
+  const productId = asInt(b.product_id);
+  if (!name) return fail('Ton nom est requis.');
+  if (phone.replace(/\D/g, '').length < 9) return fail('Un numéro de téléphone valide est requis.');
+  let label = '';
+  if (productId) {
+    const p = await env.DB.prepare("SELECT name, duration FROM products WHERE id=? AND active=1 AND category <> 'Flexy' AND requires_code=1").bind(productId).first();
+    if (!p) return fail('Produit introuvable.', 404);
+    label = `${p.name} · ${p.duration}`;
+  }
+  const recent = await env.DB.prepare("SELECT COUNT(*) n FROM demandes WHERE phone=? AND created_at >= datetime('now','-1 day')").bind(phone).first();
+  if (recent.n >= 5) return fail('Trop de demandes aujourd’hui. Réessaie demain.', 429);
+  await env.DB.prepare('INSERT INTO demandes(name,phone,product_id,product_label,note) VALUES(?,?,?,?,?)').bind(name, phone, productId || null, label, note).run();
+  return json({ message: 'Demande envoyée. Nous te contacterons rapidement.' }, 201);
+}
+async function demandesList(env) {
+  const rows = await env.DB.prepare('SELECT * FROM demandes ORDER BY id DESC LIMIT 200').all();
+  return json(rows.results);
+}
+async function demandeUpdate(request, env, user, path) {
+  const id = path.match(/^\/api\/demandes\/(\d+)$/);
+  if (!id) return fail('Route inconnue.', 404);
+  const b = await body(request);
+  if (!['nouvelle', 'traitée', 'annulée'].includes(b.status)) return fail('Statut invalide.');
+  const r = await env.DB.prepare('UPDATE demandes SET status=? WHERE id=?').bind(b.status, id[1]).run();
+  if (!r.meta.changes) return fail('Demande introuvable.', 404);
+  await audit(env, user, 'demande.' + b.status, `#${id[1]}`);
+  return json({ message: 'Demande mise à jour.' });
+}
+
 // ---------- Routeur ----------
 async function handleApi(request, env) {
   const url = new URL(request.url), path = url.pathname, m = request.method;
   if (path === '/api/health') return json({ ok: true, app: env.APP_NAME || 'StreamCards' });
   if (path === '/api/auth/login' && m === 'POST') return login(request, env);
   if (path === '/api/auth/reset' && m === 'POST') return resetPassword(request, env);
+  if (path === '/api/public/catalog' && m === 'GET') return publicCatalog(env);
+  if (path === '/api/public/demande' && m === 'POST') return publicDemande(request, env);
   const user = await authenticate(request, env);
   if (!user) return fail('Session expirée ou non autorisée. Connecte-toi.', 401);
   const row = await env.DB.prepare('SELECT id,email,role,active FROM users WHERE id=?').bind(user.sub).first();
@@ -810,6 +858,8 @@ async function handleApi(request, env) {
   if (path === '/api/auth/credentials' && m === 'POST') return changeCredentials(request, env, user);
   if (path === '/api/auth/recovery-key' && m === 'POST') return makeRecovery(env, user);
   if (path === '/api/categories' && m === 'GET') return json({ categories: CATEGORIES, durations: DURATIONS, order_statuses: ORDER_STATUSES, payment_methods: PAYMENT_METHODS });
+  if (path === '/api/demandes' && m === 'GET') return demandesList(env);
+  if (path.startsWith('/api/demandes/') && m === 'PATCH') return demandeUpdate(request, env, user, path);
   if (path === '/api/permissions' && m === 'GET') return json(await permsFor(env, user));
   const pm0 = await permsFor(env, user);
   if (user.role !== 'admin' && ((!pm0.products && path.startsWith('/api/products') && m === 'GET') || (!pm0.codes && path.startsWith('/api/codes') && m === 'GET') || (!pm0.flexy && path.startsWith('/api/flexy')))) return fail('Action non autorisée pour ton compte.', 403);
